@@ -153,7 +153,7 @@ class AgentRegistry(
             agents[created.id] = created
             created
         }
-        val job = scope.launch {
+        val job = scope.launch(start = kotlinx.coroutines.CoroutineStart.LAZY) {
             record.started = true
             if (record.stopRequested) {
                 settle(record, AgentTerminal("aborted"))
@@ -171,8 +171,9 @@ class AgentRegistry(
             }
             settle(record, terminal)
         }
-        synchronized(lock) { if (!job.isCompleted) jobs[record.id] = job }
+        synchronized(lock) { jobs[record.id] = job }
         job.invokeOnCompletion { synchronized(lock) { if (jobs[record.id] === job) jobs.remove(record.id) } }
+        job.start()
         onChange?.invoke()
         return record
     }

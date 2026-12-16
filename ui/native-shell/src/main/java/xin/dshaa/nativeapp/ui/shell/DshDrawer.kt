@@ -310,10 +310,15 @@ fun DshDrawer(
                 Spacer(Modifier.weight(1f))
                 if (sessionsPageEnabled) {
                     Box(
-                        Modifier.size(30.dp).clip(CircleShape).clickable { onSelectScreen(BuiltinPageIds.Sessions) },
+                        Modifier
+                            .size(44.dp)
+                            .clip(CircleShape)
+                            .clickable(role = androidx.compose.ui.semantics.Role.Button) {
+                                onSelectScreen(BuiltinPageIds.Sessions)
+                            },
                         contentAlignment = Alignment.Center,
                     ) {
-                        Icon(Icons.AutoMirrored.Rounded.List, "全部会话", tint = c.sub, modifier = Modifier.size(18.dp))
+                        Icon(Icons.AutoMirrored.Rounded.List, "全部会话", tint = c.sub, modifier = Modifier.size(19.dp))
                     }
                 }
             }

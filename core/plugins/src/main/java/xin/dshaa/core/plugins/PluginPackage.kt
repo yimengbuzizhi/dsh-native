@@ -120,6 +120,7 @@ object PluginPackage {
         val signals: List<String>,
         val hasClient: Boolean,
         val main: String?,
+        val canTryNative: Boolean = true,
     )
 
     /**
@@ -193,6 +194,7 @@ object PluginPackage {
             signals = detection.signals,
             hasClient = detection.hasClient || (isWhaleLite && json["contributions"]?.toString()?.contains("\"client\"") == true),
             main = mainEntry,
+            canTryNative = if (isDsh) PluginOwnership.canTryNativeShim(json) else true,
         )
     }
 

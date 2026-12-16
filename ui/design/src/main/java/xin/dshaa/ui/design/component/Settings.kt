@@ -84,14 +84,17 @@ fun SettingsSectionHeader(
     modifier: Modifier = Modifier,
 ) {
     val c = DshTheme2.colors
-    Row(modifier = modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-        Icon(icon, contentDescription = null, tint = c.brand, modifier = Modifier.size(22.dp))
-        Spacer(Modifier.width(8.dp))
-        Text(title, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold, color = c.text)
+    Row(
+        modifier = modifier.fillMaxWidth().padding(horizontal = 4.dp, vertical = 4.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Icon(icon, contentDescription = null, tint = c.brand, modifier = Modifier.size(18.dp))
+        Spacer(Modifier.width(7.dp))
+        Text(title, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold, color = c.sub)
     }
 }
 
-/** 一个「设置卡」：Operit 的统一外壳（Card 圆角 12、padding 16、内部 12 间距）。 */
+/** 一个「设置卡」：统一玻璃/卡片外壳（圆角 LiquidRadius.m，紧凑内边距与行间距）。 */
 @Composable
 fun SettingsCard(
     modifier: Modifier = Modifier,
@@ -102,7 +105,11 @@ fun SettingsCard(
         shape = RoundedCornerShape(LiquidRadius.m),
         level = LiquidLevel.Card,
     ) {
-        Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp), content = content)
+        Column(
+            Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+            verticalArrangement = Arrangement.spacedBy(6.dp),
+            content = content,
+        )
     }
 }
 
@@ -117,7 +124,7 @@ fun SettingsGroup(
     Column(modifier.fillMaxWidth()) {
         SettingsSectionHeader(icon, title)
         SettingsCard(content = content)
-        Spacer(Modifier.height(16.dp))
+        Spacer(Modifier.height(14.dp))
     }
 }
 
@@ -472,7 +479,7 @@ fun SettingsInfoBanner(text: String, modifier: Modifier = Modifier, tint: Color?
     }
 }
 
-/** Operit `CompactSettingsItem`：图标 + 标题（+ 可选当前值/状态）+ 右箭头（设置首页的行）。 */
+/** 设置首页导航行：圆角柔色图标徽章 + 标题/副标题 + 右箭头，满足 50dp 触控高度与按钮语义。 */
 @Composable
 fun SettingsNavRow(
     icon: ImageVector,
@@ -486,26 +493,48 @@ fun SettingsNavRow(
     Row(
         modifier = modifier
             .fillMaxWidth()
-            .heightIn(min = 44.dp)
+            .heightIn(min = 50.dp)
             .clip(RoundedCornerShape(12.dp))
             .liquidClickable { onClick() }
             .padding(horizontal = 8.dp, vertical = 8.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        Icon(icon, contentDescription = null, tint = c.brand, modifier = Modifier.size(18.dp))
-        Spacer(Modifier.width(10.dp))
+        Box(
+            modifier = Modifier
+                .size(34.dp)
+                .clip(RoundedCornerShape(10.dp))
+                .background(c.brand.copy(alpha = if (c.isDark) 0.16f else 0.10f)),
+            contentAlignment = Alignment.Center,
+        ) {
+            Icon(icon, contentDescription = null, tint = c.brand, modifier = Modifier.size(18.dp))
+        }
+        Spacer(Modifier.width(12.dp))
         Column(Modifier.weight(1f)) {
-            Text(title, style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.Medium, color = c.text, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            Text(
+                title,
+                style = MaterialTheme.typography.bodyMedium,
+                fontWeight = FontWeight.Medium,
+                color = c.text,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
             if (!subtitle.isNullOrBlank()) {
-                Spacer(Modifier.height(1.dp))
-                Text(subtitle, style = MaterialTheme.typography.bodySmall, color = c.sub, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                Spacer(Modifier.height(2.dp))
+                Text(
+                    subtitle,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = c.sub,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
             }
         }
+        Spacer(Modifier.width(8.dp))
         trailing?.invoke() ?: Icon(
             Icons.Rounded.KeyboardArrowRight,
             contentDescription = null,
             tint = c.faint,
-            modifier = Modifier.size(16.dp),
+            modifier = Modifier.size(18.dp),
         )
     }
 }

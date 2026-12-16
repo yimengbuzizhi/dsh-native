@@ -34,10 +34,23 @@ class TurnKeepAliveService : Service() {
 
     override fun onCreate() {
         super.onCreate()
-        instance = this
         ensureChannel()
         startInForeground(resolveText(null))
         acquireWakeLock()
+        val shouldStop = synchronized(fgsLock) {
+            instance = this
+            starting = false
+            if (stopPending) {
+                stopPending = false
+                true
+            } else {
+                false
+            }
+        }
+        if (shouldStop) {
+            stopSelf()
+            return
+        }
         Log.i(TAG, "foreground start")
     }
 
@@ -59,7 +72,11 @@ class TurnKeepAliveService : Service() {
 
     override fun onDestroy() {
         releaseWakeLock()
-        instance = null
+        synchronized(fgsLock) {
+            instance = null
+            starting = false
+            stopPending = false
+        }
         Log.i(TAG, "foreground stop")
         super.onDestroy()
     }
@@ -175,6 +192,14 @@ class TurnKeepAliveService : Service() {
         @Volatile
         private var instance: TurnKeepAliveService? = null
 
+        private val fgsLock = Any()
+
+        @Volatile
+        private var starting = false
+
+        @Volatile
+        private var stopPending = false
+
         /**
          * M83 阶段 4：远程 DSH 也借这个前台服务保活。
          * 本地 turn/后台任务与远程 turn 可能同时在跑，所以用两个计数器分开记账：
@@ -183,29 +208,39 @@ class TurnKeepAliveService : Service() {
         @Volatile
         private var localBusy = false
 
-        @Volatile
-        private var remoteHolders = 0
+        private val remoteHolders = java.util.concurrent.atomic.AtomicInteger(0)
 
         internal fun setLocalBusy(context: Context, busy: Boolean) {
             localBusy = busy
-            if (!busy && remoteHolders == 0) stop(context)
+            if (!busy && remoteHolders.get() == 0) stop(context)
         }
 
         /** 远程 turn 开始：起服务（已在跑就只更新文案）。 */
         fun startRemote(context: Context, text: String? = null) {
-            remoteHolders += 1
+            remoteHolders.incrementAndGet()
             start(context, text)
         }
 
         /** 远程 turn 结束/断开：没有本地任务时停服务。 */
         fun stopRemote(context: Context) {
-            remoteHolders = (remoteHolders - 1).coerceAtLeast(0)
-            if (remoteHolders == 0 && !localBusy) stop(context)
+            val remaining = remoteHolders.updateAndGet { (it - 1).coerceAtLeast(0) }
+            if (remaining == 0 && !localBusy) stop(context)
         }
 
         /** turn / 后台任务还在跑时调用；已经在跑就只更新文案。 */
         fun start(context: Context, text: String? = null) {
-            val running = instance
+            val running = synchronized(fgsLock) {
+                stopPending = false
+                val cur = instance
+                if (cur != null) {
+                    cur
+                } else if (starting) {
+                    return
+                } else {
+                    starting = true
+                    null
+                }
+            }
             if (running != null) {
                 if (!text.isNullOrBlank()) running.updateText(text.trim())
                 return
@@ -219,12 +254,24 @@ class TurnKeepAliveService : Service() {
                     context.startService(intent)
                 }
             }.onFailure {
+                synchronized(fgsLock) { starting = false; stopPending = false }
                 // Android 12+ 后台起前台服务会被拒（比如定时提醒在后台触发）：turn 照跑，只是没保活。
                 Log.w(TAG, "start foreground service failed: ${it.message}")
             }
         }
 
         fun stop(context: Context) {
+            val defer = synchronized(fgsLock) {
+                if (starting) {
+                    // startForegroundService 尚在排队、onCreate 还没完成 startForeground()：
+                    // 标记延迟停止，防止 Android 8+ 抛 ForegroundServiceDidNotStartInTimeException 闪退。
+                    stopPending = true
+                    true
+                } else {
+                    false
+                }
+            }
+            if (defer) return
             runCatching { context.stopService(Intent(context, TurnKeepAliveService::class.java)) }
         }
     }

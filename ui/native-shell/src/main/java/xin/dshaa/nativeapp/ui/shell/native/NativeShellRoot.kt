@@ -354,7 +354,15 @@ private fun NativeShellContent(vm: NativeShellHost, hostUi: NativeShellHostUi) {
                     closeDrawer()
                 },
                 onManageRemote = { closeDrawer(); openSubFromDrawer(BuiltinPageIds.RemoteDsh) },
-                badgeFor = { id -> conversation.sessions.firstOrNull { it.id == id }?.let { it.badge ?: if (it.running) xin.dshaa.ui.shellapi.chat.SessionBadge.RUNNING else null } },
+                badgeFor = remember(conversation.sessions) {
+                    val map = conversation.sessions.associateBy { summary -> summary.id }
+                    val lookup: (String?) -> xin.dshaa.ui.shellapi.chat.SessionBadge? = { id ->
+                        id?.let { map[it] }?.let { item ->
+                            item.badge ?: if (item.running) xin.dshaa.ui.shellapi.chat.SessionBadge.RUNNING else null
+                        }
+                    }
+                    lookup
+                },
                 onOpenSession = { summary ->
                     closeDrawer()
                     navForward = false
@@ -508,7 +516,9 @@ private fun NativeShellContent(vm: NativeShellHost, hostUi: NativeShellHostUi) {
                         }
                         val shownSub = subScreenName ?: lastSub
                         if (shownSub != null && (subVisible || retainSettingsHome)) {
-                            val subActive = subVisible || subAlphaState.value > 0.01f
+                            val subActive by remember(subVisible) {
+                                androidx.compose.runtime.derivedStateOf { subVisible || subAlphaState.value > 0.01f }
+                            }
                             Box(
                                 Modifier
                                     .fillMaxSize()
@@ -538,8 +548,10 @@ private fun NativeShellContent(vm: NativeShellHost, hostUi: NativeShellHostUi) {
         }
     }
 
-    // M87-D：把插槽注册表交给整棵壳（抽屉/浮层也要读），会话有无消息供 `when.session` 过滤。
-    val hasSlotMessages = conversation.state?.messages?.isNotEmpty() == true
+    // M87-D：用 derivedStateOf 隔离布尔值翻转，避免流式输出每 33ms 触发整壳与抽屉 30Hz 重组。
+    val hasSlotMessages by remember(conversation.state) {
+        androidx.compose.runtime.derivedStateOf { conversation.state?.messages?.isNotEmpty() == true }
+    }
     // docs/187 §4.2：液态玻璃壳整棵铺在「水族箱」背景上（页面内容透出它）；
     // 原生壳铺 0.3.5 的实底 `background`，页面里的透明背景就落到这层上。
     val ShellBackdrop: @Composable (@Composable () -> Unit) -> Unit = { inner ->

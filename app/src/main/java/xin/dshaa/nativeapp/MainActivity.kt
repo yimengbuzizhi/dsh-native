@@ -701,11 +701,11 @@ class MainActivity : ComponentActivity() {
             pendingBootIntents.addLast(Intent(intent) to true)
             drainBootIntents()
         }
-        // 悬浮球开关不需要重建 Activity：热启动直接起/停服务
-        if (intent.getBooleanExtra("dsh_floating", false)) {
+        // 悬浮球开关不需要重建 Activity：热启动直接起/停服务（仅 debug 验收允许外部 Intent 触发）
+        if (BuildConfig.DEBUG && intent.getBooleanExtra("dsh_floating", false)) {
             xin.dshaa.nativeapp.device.floating.FloatingBallService.start(this)
         }
-        if (intent.getBooleanExtra("dsh_floating_stop", false)) {
+        if (BuildConfig.DEBUG && intent.getBooleanExtra("dsh_floating_stop", false)) {
             xin.dshaa.nativeapp.device.floating.FloatingBallService.stop(this)
         }
         // 虚拟屏浮层/自动化栏：热启动也生效（不进 DEBUG_EXTRAS，避免 recreate 重复起浮层）

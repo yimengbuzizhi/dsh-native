@@ -449,8 +449,10 @@ private class ParticleSystem(count: Int) {
                 particles.forEach { it.trail.clear() }
             }
         }
-        LaunchedEffect(Unit) {
-            while (true) {
+        // 仅在按下或淡出期间驱动 VSync 循环，空闲时彻底休眠零耗电。
+        LaunchedEffect(pressed, active) {
+            if (!pressed && !active) return@LaunchedEffect
+            while (pressed || active || visibility.value > 0f) {
                 withFrameNanos {
                     if (visibility.value > 0f) updateParticles()
                 }
@@ -475,22 +477,32 @@ private class ParticleSystem(count: Int) {
 
     fun DrawScope.drawBackParticles(center: Offset, baseRadius: Float) {
         if (visibility.value <= 0.01f) return
-        drawTrails(center, baseRadius)
+        drawTrails(center, baseRadius, front = false)
     }
 
     fun DrawScope.drawFrontParticles(center: Offset, baseRadius: Float) {
         if (visibility.value <= 0.01f) return
-        drawTrails(center, baseRadius)
+        drawTrails(center, baseRadius, front = true)
     }
 
-    private fun DrawScope.drawTrails(center: Offset, baseRadius: Float) {
+    private fun DrawScope.drawTrails(center: Offset, baseRadius: Float, front: Boolean) {
         val vis = visibility.value
         val focalLength = 1000f
         particles.forEach { p ->
             for (i in p.trail.lastIndex downTo 0) {
                 val pos = p.trail[i]
-                if (pos.z > 0) continue
-                val edgeFade = if (pos.z > -0.3f) (pos.z / -0.3f).coerceIn(0f, 1f) else 1f
+                if (front) {
+                    if (pos.z <= 0f) continue
+                } else {
+                    if (pos.z > 0f) continue
+                }
+                val edgeFade = if (!front && pos.z > -0.3f) {
+                    (pos.z / -0.3f).coerceIn(0f, 1f)
+                } else if (front && pos.z < 0.3f) {
+                    (pos.z / 0.3f).coerceIn(0f, 1f)
+                } else {
+                    1f
+                }
                 val depth = pos.z * baseRadius + focalLength
                 val scale = if (depth > 0) focalLength / depth else 1f
                 val progress = i.toFloat() / p.maxTrail

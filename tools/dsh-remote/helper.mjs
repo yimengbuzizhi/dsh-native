@@ -23,7 +23,7 @@ import { connect as netConnect } from 'node:net'
 import { readFileSync, writeFileSync, mkdirSync } from 'node:fs'
 import { homedir, networkInterfaces } from 'node:os'
 import { join } from 'node:path'
-import { randomBytes, createHash, createHmac } from 'node:crypto'
+import { randomBytes, createHash, createHmac, timingSafeEqual } from 'node:crypto'
 
 const args = process.argv.slice(2)
 function arg(name, fallback) {
@@ -81,7 +81,7 @@ function loadToken(fixed) {
     const saved = readFileSync(TOKEN_FILE, 'utf8').trim()
     if (saved.length >= 6) return saved
   } catch {}
-  const token = randomBytes(4).toString('hex') // 8 位短码
+  const token = randomBytes(32).toString('hex') // 256-bit 高熵令牌
   try {
     mkdirSync(join(homedir(), '.dsh-remote'), { recursive: true })
     writeFileSync(TOKEN_FILE, token + '\n', { mode: 0o600 })
@@ -133,11 +133,17 @@ function sendJson(res, status, obj) {
   res.end(body)
 }
 
+function safeTokenEquals(actual, expected) {
+  const a = Buffer.from(String(actual), 'utf8')
+  const b = Buffer.from(String(expected), 'utf8')
+  if (a.length !== b.length) return false
+  return timingSafeEqual(a, b)
+}
+
 function authorized(req) {
   const h = req.headers['authorization'] || ''
-  if (h === `Bearer ${TOKEN}`) return true
-  const url = new URL(req.url, 'http://x')
-  return url.searchParams.get('token') === TOKEN
+  if (!h.startsWith('Bearer ')) return false
+  return safeTokenEquals(h.slice('Bearer '.length), TOKEN)
 }
 
 /** 活着的 WebSocket 连接（只用于 /api/debug/drop-ws 自测断线重连）。 */
@@ -268,8 +274,8 @@ function health(res) {
 }
 
 const server = createServer((req, res) => {
-  if (req.url === '/api/health') return health(res)
   if (!authorized(req)) return sendJson(res, 401, { ok: false, error: '令牌不对' })
+  if (req.url === '/api/health') return health(res)
   // 自测：主动掐掉所有 WebSocket，验证手机端的断线提示 + 自动重连（不碰 DSH）。
   if (req.url === '/api/debug/drop-ws') {
     let dropped = 0

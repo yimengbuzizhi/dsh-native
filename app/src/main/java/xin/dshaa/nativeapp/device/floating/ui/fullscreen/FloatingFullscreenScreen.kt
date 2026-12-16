@@ -199,8 +199,9 @@ fun FloatingFullscreenScreen(
         }
     }
 
-    LaunchedEffect(chat?.messages?.lastOrNull()?.id) {
-        val last = chat?.messages?.lastOrNull() ?: return@LaunchedEffect
+    val lastMessage = chat?.messages?.lastOrNull()
+    LaunchedEffect(lastMessage?.id, lastMessage?.streaming) {
+        val last = lastMessage ?: return@LaunchedEffect
         if (last.role == MessageRole.ASSISTANT && !last.streaming && last.id != lastSpokenId) {
             lastSpokenId = last.id
             if (!ttsMuted) {

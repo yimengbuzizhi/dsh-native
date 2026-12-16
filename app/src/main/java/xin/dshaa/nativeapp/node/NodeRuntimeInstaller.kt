@@ -87,6 +87,10 @@ class NodeRuntimeInstaller(private val context: Context) {
 
     fun isInstalled(): Boolean = stampMatches() && hostScript.isFile && libDir.isDirectory
 
+    /** 本安装包是否具备可用的 Node 运行时（已解压或随包带了 runtime.zip）。 */
+    fun hasBundledRuntime(): Boolean =
+        isInstalled() || runCatching { context.assets.list("node").orEmpty().contains(RUNTIME_ASSET_NAME) }.getOrDefault(false)
+
     /** 解压或校验；任何失败都用 Result 带出去，不往调用方抛。 */
     suspend fun ensureInstalled(onProgress: (Progress) -> Unit = {}): Result<Unit> = withContext(Dispatchers.IO) {
         runCatching {

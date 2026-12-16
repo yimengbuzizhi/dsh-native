@@ -85,6 +85,8 @@ class NodePluginHost(
 
     private val installer = NodeRuntimeInstaller(context)
     private val pluginInstaller = NodePluginInstaller(installer.dataDir)
+
+    fun hasBundledRuntime(): Boolean = installer.hasBundledRuntime()
     private val audit = NodeAuditLog(context.filesDir)
     private val surface = NodeToolSurface()
     private val crashPolicy = NodeCrashPolicy()
@@ -115,14 +117,19 @@ class NodePluginHost(
     @Volatile
     private var _port: Int = -1
 
+    @Volatile
     private var monitor: Job? = null
 
-    /** 宿主原始输出（进程被回收后仍然保留最后一屏，失败排障不能只剩状态行）。 */
+    /** 每次 shutdown() 递增：若期间并发 start()/spawnLocked() 完成，检测到代次变化后立即丢弃新进程防残留。 */
+    private val shutdownGen = java.util.concurrent.atomic.AtomicLong(0)
+
+    /** 宿主原始输出（统一脱敏后保留最后一屏，失败排障不泄漏密钥）。 */
     private val retainedLogs = ArrayDeque<String>()
 
     private fun recordLog(line: String) {
+        val redacted = NodeHostRedaction.redact(line).take(2_000)
         synchronized(retainedLogs) {
-            retainedLogs.addLast(line.take(2_000))
+            retainedLogs.addLast(redacted)
             while (retainedLogs.size > 200) retainedLogs.removeFirst()
         }
     }
@@ -186,30 +193,62 @@ class NodePluginHost(
 
     /** 真正起进程 + 连桥 + 拉 manifest。调用方必须已持锁。 */
     private suspend fun spawnLocked(): Boolean {
+        val startGen = shutdownGen.get()
         _state.value = State.Starting
         val token = newToken()
         val proc = NodeHostProcess(installer, onLog = ::recordLog)
         process = proc
-        val ready = runCatching { proc.start(READY_TIMEOUT_MS, token) }.getOrElse { error ->
+        val ready = try {
+            proc.start(READY_TIMEOUT_MS, token)
+        } catch (e: CancellationException) {
             proc.stop(500)
             process = null
             _port = -1
-            _state.value = State.Failed("Node 启动失败：${error.message}")
+            throw e
+        } catch (error: Throwable) {
+            proc.stop(500)
+            process = null
+            _port = -1
+            _state.value = State.Failed(NodeHostRedaction.redact("Node 启动失败：${error.message}"))
             Log.e(TAG, "spawn failed", error)
+            return false
+        }
+        if (shutdownGen.get() != startGen) {
+            proc.stop(300)
+            if (process === proc) process = null
+            _port = -1
             return false
         }
         val ws = NodeHostBridge(onClosed = ::onBridgeLost)
         bridge = ws
         ws.connect(ready.port, token)
         _port = ready.port
-        val hello = withTimeoutOrNull(HELLO_TIMEOUT_MS) { ws.hello.await() }
+        val hello = try {
+            withTimeoutOrNull(HELLO_TIMEOUT_MS) { ws.hello.await() }
+        } catch (e: CancellationException) {
+            ws.close()
+            proc.stop(500)
+            process = null
+            bridge = null
+            _port = -1
+            throw e
+        }
+        if (shutdownGen.get() != startGen) {
+            ws.close()
+            proc.stop(300)
+            if (bridge === ws) bridge = null
+            if (process === proc) process = null
+            _port = -1
+            return false
+        }
         if (hello == null) {
             ws.close()
             proc.stop(500)
             process = null
             bridge = null
             _port = -1
-            _state.value = State.Failed("宿主握手超时（${HELLO_TIMEOUT_MS}ms）：${proc.tail(6).joinToString(" | ")}")
+            val tailSummary = proc.tail(6).joinToString(" | ") { NodeHostRedaction.redact(it) }
+            _state.value = State.Failed("宿主握手超时（${HELLO_TIMEOUT_MS}ms）：$tailSummary")
             return false
         }
         val specs = hello.tools.mapNotNull { descriptorOf(it) }
@@ -262,26 +301,33 @@ class NodePluginHost(
         while (scope.isActive) {
             delay(CRASH_POLL_MS)
             val dead = process?.takeUnless { it.isAlive() } ?: continue
-            val reason = "宿主进程已退出（exit=${dead.lastExitCode}）：${dead.tail(6).joinToString(" | ")}"
-            Log.w(TAG, reason)
-            bridge?.close()
-            bridge = null
-            process = null
-            _port = -1
-            surface.clear()
-            _tools.value = emptyList()
+            var shouldReturn = false
+            mutex.withLock {
+                // 拿锁后二次确认：若期间已被 start/reload/shutdown 替换，则不误杀新进程。
+                if (process !== dead || dead.isAlive()) return@withLock
+                val reason = "宿主进程已退出（exit=${dead.lastExitCode}）：${dead.tail(6).joinToString(" | ") { NodeHostRedaction.redact(it) }}"
+                Log.w(TAG, reason)
+                runCatching { bridge?.close() }
+                bridge = null
+                process = null
+                _port = -1
+                surface.clear()
+                _tools.value = emptyList()
 
-            var crashReason = reason
-            while (scope.isActive) {
-                val decision = crashPolicy.onExit(System.currentTimeMillis(), crashReason)
-                if (!decision.restart) {
-                    _state.value = State.Failed(decision.reason)
-                    return
+                var crashReason = reason
+                while (scope.isActive) {
+                    val decision = crashPolicy.onExit(System.currentTimeMillis(), crashReason)
+                    if (!decision.restart) {
+                        _state.value = State.Failed(NodeHostRedaction.redact(decision.reason))
+                        shouldReturn = true
+                        return@withLock
+                    }
+                    _state.value = State.Restarting(decision.attempt, crashReason)
+                    if (spawnLocked()) break
+                    crashReason = describeState()
                 }
-                _state.value = State.Restarting(decision.attempt, crashReason)
-                if (spawnLocked()) break
-                crashReason = describeState()
             }
+            if (shouldReturn) return
         }
     }
 
@@ -528,13 +574,16 @@ class NodePluginHost(
      * **不** cancel [scope]——关了还能再打开，正是开关的意义；真正的收摊用 [close]。
      */
     fun shutdown() {
+        shutdownGen.incrementAndGet()
         monitor?.cancel()
         monitor = null
-        runCatching { bridge?.close() }
-        runCatching { process?.stop(300) }
+        val oldBridge = bridge
+        val oldProcess = process
         bridge = null
         process = null
         _port = -1
+        runCatching { oldBridge?.close() }
+        runCatching { oldProcess?.stop(300) }
         surface.clear()
         _tools.value = emptyList()
         // P3-b/c：供应商与命令跟工具表同进退（宿主没了还留着 = 模型/输入框指一个不存在的通道）。
@@ -569,10 +618,10 @@ class NodePluginHost(
         State.Stopped -> "已停止"
     }
 
-    /** 宿主日志尾巴（插件页排障用）：桥上的 `host.log` 广播 + 进程 stdout + 最近的进程输出。 */
+    /** 宿主日志尾巴（插件页排障用）：统一经 [NodeHostRedaction.redact] 脱敏后输出。 */
     fun tailLogs(max: Int = 20): List<String> {
-        val fromBridge = bridge?.tail(max).orEmpty()
-        val fromProcess = process?.tail(max).orEmpty()
+        val fromBridge = bridge?.tail(max).orEmpty().map { NodeHostRedaction.redact(it) }
+        val fromProcess = process?.tail(max).orEmpty().map { NodeHostRedaction.redact(it) }
         val retained = synchronized(retainedLogs) { retainedLogs.toList().takeLast(max) }
         return (fromBridge + fromProcess + retained).distinct().takeLast(max)
     }

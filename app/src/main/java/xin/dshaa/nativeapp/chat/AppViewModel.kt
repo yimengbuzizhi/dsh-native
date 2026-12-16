@@ -742,16 +742,18 @@ class AppViewModel(app: Application) : AndroidViewModel(app), NativeShellHost {
         onAgentStatus = { _, text -> setPluginAgentStatus(text) },
         isAgentAborted = { pluginAgentAbort },
         agentToolNames = { offeredToolNames().toList() },
-        // M85-E：存储/提示词插件要等常驻 runtime 起来才能列会话/拼提示词；起来后刷新一次。
+        // M85-E：存储/提示词插件要等常驻 runtime 起来才能列会话/拼提示词；切主线程避免跨线程改 Compose 状态。
         onResidentStarted = { pluginId ->
-            Log.i("DshStorage", "resident started plugin=$pluginId -> refresh sessions")
-            refreshSessions()
-            // M87-A：常驻运行时起来了才知道这个插件注册了哪些工具中间件，重建链。
-            rebuildPluginToolChain()
-            // M87-B：请求/提示词中间件同样要在 runtime 起来后重建（闭包在 runtime 里）。
-            rebuildPluginRequestChain()
-            // M87-C：插槽动作要 dispatch 进常驻 runtime；起来后再同步一次（幂等）。
-            syncPluginSlots()
+            viewModelScope.launch(Dispatchers.Main.immediate) {
+                Log.i("DshStorage", "resident started plugin=$pluginId -> refresh sessions")
+                refreshSessions()
+                // M87-A：常驻运行时起来了才知道这个插件注册了哪些工具中间件，重建链。
+                rebuildPluginToolChain()
+                // M87-B：请求/提示词中间件同样要在 runtime 起来后重建（闭包在 runtime 里）。
+                rebuildPluginRequestChain()
+                // M87-C：插槽动作要 dispatch 进常驻 runtime；起来后再同步一次（幂等）。
+                syncPluginSlots()
+            }
         },
         // M85-E：只读导出器用的宿主导出原语（只读 builtin.storage.jsonl，不碰活动存储）。
         builtinSessionExport = { method, payload -> exportBuiltinSessions(method, payload) },
@@ -4673,10 +4675,18 @@ class AppViewModel(app: Application) : AndroidViewModel(app), NativeShellHost {
         }
     }
 
-    /** 重命名会话：追加 session/title，刷新列表。 */
+    /** 重命名会话：若会话已打开则走活跃 handle 追加（避免并发双写损坏 Zstd 与 seq 冲突）。 */
     override fun renameSession(id: String, title: String) {
         viewModelScope.launch {
-            withContext(Dispatchers.IO) { repo.rename(id, title) }
+            val openHandle = liveById(id)?.handle
+            withContext(Dispatchers.IO) {
+                if (openHandle != null && !openHandle.readOnly) {
+                    openHandle.appendTitle(title.take(80))
+                } else {
+                    repo.rename(id, title)
+                }
+            }
+            liveById(id)?.state?.title = title
             if (chat?.sessionId == id) chat?.title = title
             refreshSessions()
         }
@@ -6014,6 +6024,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app), NativeShellHost {
         live.toolContext.imageRoute = currentImageRoute()
         // 保活：turn 跑着的时候挂前台服务（+ 唤醒锁），切后台/锁屏不被冻/回收（docs/48）
         TurnKeepAliveService.stopListener = { stop() }
+        TurnKeepAliveService.setLocalBusy(getApplication(), true)
         startKeepAlive("对话进行中 · 切后台也会继续跑")
         Log.i(
             "DshTurn",
@@ -6328,6 +6339,10 @@ class AppViewModel(app: Application) : AndroidViewModel(app), NativeShellHost {
      * 就保持；都结束才停。**不要**在 turn 里直接 stop——否则 turn 结束后后台任务会被冻住。
      */
     private fun syncKeepAlive() {
+        if (android.os.Looper.myLooper() != android.os.Looper.getMainLooper()) {
+            viewModelScope.launch(Dispatchers.Main.immediate) { syncKeepAlive() }
+            return
+        }
         val turnRunning = activeTurns.isNotEmpty()
         val jobsRunning = runCatching {
             jobRegistry.listAll(previewChars = 0).any {
@@ -9339,6 +9354,9 @@ class AppViewModel(app: Application) : AndroidViewModel(app), NativeShellHost {
             val nodeInstalled = runCatching {
                 nodePluginHost.manifestEntries().any { it.id.equals(summary.id, ignoreCase = true) }
             }.getOrDefault(false)
+            val nodeRuntimeAvailable = withContext(Dispatchers.IO) {
+                runCatching { nodePluginHost.hasBundledRuntime() }.getOrDefault(false)
+            }
             pendingPluginImport = file
             pluginImportDraft = PluginImportDraftUi(
                 id = summary.id,
@@ -9353,6 +9371,8 @@ class AppViewModel(app: Application) : AndroidViewModel(app), NativeShellHost {
                 nodeInstalled = nodeInstalled,
                 limitsNative = PluginStore.limitsText(),
                 limitsNode = NodePluginInstaller.limitsText(),
+                canTryNative = summary.canTryNative,
+                nodeRuntimeAvailable = nodeRuntimeAvailable,
             )
             pluginsBusy = false
             Log.i(
@@ -9500,13 +9520,20 @@ class AppViewModel(app: Application) : AndroidViewModel(app), NativeShellHost {
     }
 
     private fun syncPluginTools() {
-        runCatching { loadingSnapshotStore.refresh(pluginsUi, prefs.getString("dsh_loading", null)) }
-            .onSuccess { loadingSafetyNotice = it.unavailableReason }
-            .onFailure {
-                // A failed invalidation must not let a stale selected tree return on next boot.
-                val reset = prefs.edit().remove("dsh_loading").commit()
-                loadingSafetyNotice = "启动页快照更新失败，已恢复默认选择：${it.message}" + if (reset) "" else "（选择保存失败）"
+        val snapshotRecords = pluginsUi.toList()
+        val selectedLoading = prefs.getString("dsh_loading", null)
+        viewModelScope.launch {
+            val outcome = withContext(Dispatchers.IO) {
+                runCatching { loadingSnapshotStore.refresh(snapshotRecords, selectedLoading) }
             }
+            outcome
+                .onSuccess { loadingSafetyNotice = it.unavailableReason }
+                .onFailure {
+                    // A failed invalidation must not let a stale selected tree return on next boot.
+                    val reset = withContext(Dispatchers.IO) { prefs.edit().remove("dsh_loading").commit() }
+                    loadingSafetyNotice = "启动页快照更新失败，已恢复默认选择：${it.message}" + if (reset) "" else "（选择保存失败）"
+                }
+        }
         pluginToolNames.toList().forEach { registry.unregister(it) }
         pluginToolNames.clear()
 
@@ -10161,13 +10188,13 @@ class AppViewModel(app: Application) : AndroidViewModel(app), NativeShellHost {
         pluginsBusy = true
         pluginNotice = null
         viewModelScope.launch {
-            val result = pluginStore.install(uri)
-            pluginsUi = pluginStore.list()
+            val result = withContext(Dispatchers.IO) { pluginStore.install(uri) }
+            pluginsUi = withContext(Dispatchers.IO) { pluginStore.list() }
             pluginNotice = result.message
             pluginsBusy = false
             // M83：新装的插件可能提供/依赖服务 → 依赖重算（QuickJS 试运行放 IO）
             withContext(Dispatchers.IO) { pluginStore.reconcileServices() }
-            pluginsUi = pluginStore.list()
+            pluginsUi = withContext(Dispatchers.IO) { pluginStore.list() }
             syncPluginTools()
         }
     }
@@ -10388,6 +10415,8 @@ class AppViewModel(app: Application) : AndroidViewModel(app), NativeShellHost {
         lastAiGrant = null
         pluginNotice = result.message
         pluginsUi = pluginStore.list()
+        // H-3：撤销权限后立刻失效并重启常驻插件运行时，防止旧实例继续持有已撤销权限。
+        pluginResidentRuntime.invalidate(id)
         syncPluginTools()
         Log.i("DshPlugin", "undo AI grant plugin=$id permissions=$detail ok=${result.ok}")
     }
@@ -10618,9 +10647,13 @@ class AppViewModel(app: Application) : AndroidViewModel(app), NativeShellHost {
         }
     }
 
-    /** 通知 owner 不是根会话就是子代理：分别走聊天唤醒 / 子代理续轮。 */
+    /** 通知 owner 不是根会话就是子代理：统一回主线程查 lives，避免跨线程 ConcurrentModificationException。 */
     private fun wakeOwner(owner: String?) {
         if (owner == null) return
+        if (android.os.Looper.myLooper() != android.os.Looper.getMainLooper()) {
+            viewModelScope.launch(Dispatchers.Main.immediate) { wakeOwner(owner) }
+            return
+        }
         // M78：owner 可能是**任意一条**根会话（并行时前台只有一条）。对上哪条就投给它自己。
         // 旧实现只认 `chat?.sessionId`，后台根会话的「子代理/后台任务结算」永远等不到唤醒，
         // 只有把那条会话打开才补投。
@@ -11434,11 +11467,23 @@ class AppViewModel(app: Application) : AndroidViewModel(app), NativeShellHost {
         // 2026-11-12：长任务「自己停」的取证——Activity 被销毁时 viewModelScope 会取消在跑的轮次，
         // 这条日志能把它和「用户主动停止」区分开。
         Log.i("DshTurn", "viewmodel cleared; running turns will be cancelled")
-        // Activity 真被销毁（划掉任务/退出）：turn 跟着 viewModelScope 取消，保活服务也要收掉
+        // Activity 真被销毁（划掉任务/退出）：turn 跟着 viewModelScope 取消，清除本地忙碌计数并在无远程占用时停服务
         TurnKeepAliveService.stopListener = null
-        TurnKeepAliveService.stop(getApplication())
+        TurnKeepAliveService.setLocalBusy(getApplication(), false)
         // docs/185 P2：ViewModel 真销毁才收摊 Node 宿主（关开关只是 shutdown，不 close）。
         runCatching { nodePluginHost.close() }
+        // 释放全部常驻 QuickJS 运行时与进程级全局单例引用，避免 ViewModel 永久泄漏与重建后指向已销毁实例。
+        runCatching { pluginResidentRuntime.close() }
+        xin.dshaa.core.session.SessionWriteHooks.gate = null
+        xin.dshaa.nativeapp.data.SurfaceCommandRouter.handler = null
+        xin.dshaa.nativeapp.device.shower.VirtualScreenRuntime.onStopChat = {}
+        runCatching { LlmProviders.unregister(MODEL_PROVIDER_DEEPSEEK) }
+        runCatching { LlmProviders.unregister(MODEL_PROVIDER_OPENAI) }
+        pluginProviderIds.toList().forEach { runCatching { LlmProviders.unregister(it) } }
+        pluginProviderIds.clear()
+        nodeProviderIds.toList().forEach { runCatching { LlmProviders.unregister(it) } }
+        nodeProviderIds.clear()
+        runCatching { xin.dshaa.nativeapp.fish.BigFish.clearAll() }
         // 悬浮窗的桥也要断开：否则悬浮窗会拿着已销毁的 ViewModel 发消息
         if (ChatMirror.host === this) ChatMirror.host = null
         ChatMirror.state = null

@@ -104,7 +104,8 @@ class LlmClient(
         val call = http.newCall(httpRequest)
         val tap = tapFactory?.invoke()
         val parent = currentCoroutineContext()
-        parent.job.invokeOnCompletion { call.cancel() }
+        @OptIn(kotlinx.coroutines.InternalCoroutinesApi::class)
+        val cancelHandle = parent.job.invokeOnCompletion(onCancelling = true) { call.cancel() }
 
         try {
             tap?.onStart(bodyText.toByteArray(Charsets.UTF_8))
@@ -160,10 +161,13 @@ class LlmClient(
                     }
                 }
             }
+        } catch (e: kotlinx.coroutines.CancellationException) {
+            throw e
         } catch (e: Exception) {
-            if (!currentCoroutineContext().isActive) return@flow
+            if (!currentCoroutineContext().isActive) throw kotlinx.coroutines.CancellationException("cancelled", e)
             emit(LlmEvent.Failed(e.message ?: e.javaClass.simpleName, retryable = true))
         } finally {
+            cancelHandle.dispose()
             tap?.onEnd()
         }
     }.flowOn(Dispatchers.IO)
@@ -180,13 +184,17 @@ class LlmClient(
     companion object {
         private val JSON = "application/json; charset=utf-8".toMediaType()
 
-        fun defaultClient(): OkHttpClient = OkHttpClient.Builder()
-            .connectTimeout(20, TimeUnit.SECONDS)
-            // M79：0=永不超时会让服务端假死的一轮永远挂着；180 秒没有任何字节就报网络错误。
-            .readTimeout(180, TimeUnit.SECONDS)
-            .writeTimeout(60, TimeUnit.SECONDS)
-            .retryOnConnectionFailure(true)
-            .build()
+        private val SHARED_CLIENT: OkHttpClient by lazy {
+            OkHttpClient.Builder()
+                .connectTimeout(20, TimeUnit.SECONDS)
+                // M79：0=永不超时会让服务端假死的一轮永远挂着；180 秒没有任何字节就报网络错误。
+                .readTimeout(180, TimeUnit.SECONDS)
+                .writeTimeout(60, TimeUnit.SECONDS)
+                .retryOnConnectionFailure(true)
+                .build()
+        }
+
+        fun defaultClient(): OkHttpClient = SHARED_CLIENT
     }
 }
 

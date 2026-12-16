@@ -432,19 +432,21 @@ object NativeBackup {
         settings.values.sumOf { (it as? JsonObject)?.size ?: 0 }
 
     /**
-     * 备份里的 plugins.json 去掉本机绝对路径：`path` 改成插件 id（恢复时由 App 重写成新路径）。
-     * 解析失败就原样保留——插件清单坏了不影响会话备份。
+     * 备份里的 plugins.json 去掉本机绝对路径与插件 config（常含第三方 API Key/Token）。
+     * 解析失败 fail-closed 导出空注册表，防止损坏清单把未脱敏的密钥与路径泄漏到备份包。
      */
     private fun sanitizeRegistry(text: String): String = runCatching {
         val root = Json.parseToJsonElement(text).jsonObject
-        val records = root["plugins"]?.jsonArray ?: return@runCatching text
+        val records = root["plugins"]?.jsonArray ?: return@runCatching """{"version":1,"plugins":[]}"""
         val sanitized = buildJsonArray {
             records.forEach { element ->
                 val obj = element.jsonObject
                 add(
                     buildJsonObject {
-                        obj.forEach { (key, value) -> if (key != "path") put(key, value) }
+                        // 不导出本机绝对路径与插件配置（config 常含第三方 API Key/Token）
+                        obj.forEach { (key, value) -> if (key != "path" && key != "config") put(key, value) }
                         put("path", obj.jsonString("id").orEmpty())
+                        put("config", "{}")
                     },
                 )
             }
@@ -453,7 +455,7 @@ object NativeBackup {
             root.forEach { (key, value) -> if (key != "plugins") put(key, value) }
             put("plugins", sanitized)
         }.toString()
-    }.getOrDefault(text)
+    }.getOrDefault("""{"version":1,"plugins":[]}""")
 
     private fun parseRegistryInfo(text: String?): Map<String, Triple<String, String, Boolean>> {
         if (text.isNullOrBlank()) return emptyMap()
@@ -479,7 +481,7 @@ object NativeBackup {
         return ZipFile(zip).use { zf ->
             val entry = zf.getEntry(MANIFEST_ENTRY)
                 ?: throw BackupFormatException("zip 里没有 manifest.json，不是 DSH 原生备份")
-            val text = zf.getInputStream(entry).use { it.readBytes().toString(Charsets.UTF_8) }
+            val text = zf.getInputStream(entry).use { readLimitedBytes(it, MAX_METADATA_BYTES).toString(Charsets.UTF_8) }
             BackupManifest.parse(text)
         }
     }
@@ -614,7 +616,9 @@ object NativeBackup {
             zf.entries().asSequence().forEach { entry ->
                 if (entry.isDirectory || !entry.name.startsWith(PLUGINS_PREFIX)) return@forEach
                 if (entry.name == PLUGIN_REGISTRY_ENTRY) {
-                    registryJson = zf.getInputStream(entry).use { it.readBytes().toString(Charsets.UTF_8) }
+                    registryJson = zf.getInputStream(entry).use {
+                        readLimitedBytes(it, MAX_METADATA_BYTES).toString(Charsets.UTF_8)
+                    }
                     return@forEach
                 }
                 val parts = safeParts(entry.name)
@@ -719,7 +723,7 @@ object NativeBackup {
         return runCatching {
             ZipFile(zip).use { zf ->
                 val entry = zf.getEntry(SETTINGS_ENTRY) ?: return@runCatching null
-                val text = zf.getInputStream(entry).use { it.readBytes().toString(Charsets.UTF_8) }
+                val text = zf.getInputStream(entry).use { readLimitedBytes(it, MAX_METADATA_BYTES).toString(Charsets.UTF_8) }
                 Json.parseToJsonElement(text).jsonObject
             }
         }.getOrNull()
@@ -774,6 +778,14 @@ object NativeBackup {
             output.write(buffer, 0, read)
         }
     }
+
+    private fun readLimitedBytes(input: InputStream, limit: Long): ByteArray {
+        val out = java.io.ByteArrayOutputStream()
+        copyLimited(input, out, limit)
+        return out.toByteArray()
+    }
+
+    private const val MAX_METADATA_BYTES = 16L * 1024 * 1024
 
     private fun sha256(file: File): String {
         val digest = MessageDigest.getInstance("SHA-256")

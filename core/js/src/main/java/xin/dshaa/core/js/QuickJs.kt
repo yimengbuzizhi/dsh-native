@@ -46,6 +46,7 @@ data class JsOutcome(
 class QuickJs(private val host: JsHost) : Closeable {
 
     private val bridge = JsNativeBridge(host)
+    private val handleLock = java.util.concurrent.locks.ReentrantReadWriteLock()
 
     @Volatile
     private var handle: Long = NativeQuickJs.create(bridge)
@@ -55,30 +56,58 @@ class QuickJs(private val host: JsHost) : Closeable {
 
     /** 跑一段全局脚本；根 Promise settle（或中断）后返回。只能调用一次。 */
     fun evaluate(code: String, filename: String = "workflow"): JsOutcome {
-        check(handle != 0L) { "QuickJS runtime is not available on this device" }
-        val bytes = NativeQuickJs.run(handle, code.toByteArray(Charsets.UTF_8), filename.toByteArray(Charsets.UTF_8))
-            ?: return JsOutcome(JsStatus.ERROR, error = "QuickJS run returned null")
-        return parseJsEnvelope(bytes.toString(Charsets.UTF_8))
+        val lock = handleLock.readLock()
+        lock.lock()
+        return try {
+            val current = handle
+            check(current != 0L) { "QuickJS runtime is not available on this device" }
+            val bytes = NativeQuickJs.run(current, code.toByteArray(Charsets.UTF_8), filename.toByteArray(Charsets.UTF_8))
+                ?: return JsOutcome(JsStatus.ERROR, error = "QuickJS run returned null")
+            parseJsEnvelope(bytes.toString(Charsets.UTF_8))
+        } finally {
+            lock.unlock()
+        }
     }
 
     /** 结算一条异步 host 调用（任意线程）。[payloadJson] 是 resolve 值或 {message,code,fatal}。 */
     fun complete(callId: Int, ok: Boolean, payloadJson: String?) {
-        if (handle == 0L) return
-        NativeQuickJs.complete(handle, callId, ok, payloadJson?.toByteArray(Charsets.UTF_8))
+        val lock = handleLock.readLock()
+        lock.lock()
+        try {
+            val current = handle
+            if (current == 0L) return
+            NativeQuickJs.complete(current, callId, ok, payloadJson?.toByteArray(Charsets.UTF_8))
+        } finally {
+            lock.unlock()
+        }
     }
 
     /** 请求中断脚本（任意线程）；脚本会以 interrupted 结束。 */
     fun interrupt() {
-        if (handle == 0L) return
-        NativeQuickJs.interrupt(handle)
+        val lock = handleLock.readLock()
+        lock.lock()
+        try {
+            val current = handle
+            if (current == 0L) return
+            NativeQuickJs.interrupt(current)
+        } finally {
+            lock.unlock()
+        }
     }
 
     override fun close() {
         if (closed) return
         closed = true
-        val current = handle
-        handle = 0
-        if (current != 0L) NativeQuickJs.destroy(current)
+        interrupt()
+        val lock = handleLock.writeLock()
+        lock.lock()
+        try {
+            val current = handle
+            handle = 0
+            if (current != 0L) NativeQuickJs.destroy(current)
+        } finally {
+            lock.unlock()
+        }
     }
 }
 
@@ -101,6 +130,7 @@ class QuickJsSession(private val host: JsHost) : Closeable {
         Thread(runnable, "dsh-quickjs-resident").apply { isDaemon = true }
     }
     private val bridge = JsNativeBridge(host)
+    private val handleLock = java.util.concurrent.locks.ReentrantReadWriteLock()
 
     @Volatile
     private var handle: Long = 0L
@@ -125,31 +155,51 @@ class QuickJsSession(private val host: JsHost) : Closeable {
         }
 
     fun interrupt() {
-        val current = handle
-        if (current != 0L) runCatching { NativeQuickJs.interrupt(current) }
+        val lock = handleLock.readLock()
+        lock.lock()
+        try {
+            val current = handle
+            if (current != 0L) runCatching { NativeQuickJs.interrupt(current) }
+        } finally {
+            lock.unlock()
+        }
     }
 
     /** 结算常驻 runtime 里的一条异步 host 调用（任意线程）。 */
     fun complete(callId: Int, ok: Boolean, payloadJson: String?) {
-        val current = handle
-        if (current == 0L) return
-        runCatching { NativeQuickJs.complete(current, callId, ok, payloadJson?.toByteArray(Charsets.UTF_8)) }
+        val lock = handleLock.readLock()
+        lock.lock()
+        try {
+            val current = handle
+            if (current == 0L) return
+            runCatching { NativeQuickJs.complete(current, callId, ok, payloadJson?.toByteArray(Charsets.UTF_8)) }
+        } finally {
+            lock.unlock()
+        }
     }
 
     private fun run(label: String, timeoutMs: Long, call: (Long) -> ByteArray?): JsOutcome {
         if (closed) return JsOutcome(JsStatus.ERROR, error = "常驻 JS 运行时已关闭")
         val future = executor.submit(java.util.concurrent.Callable {
-            if (handle == 0L) handle = NativeQuickJs.create(bridge)
-            val current = handle
-            if (current == 0L) {
-                return@Callable JsOutcome(JsStatus.ERROR, error = "QuickJS 常驻 runtime 创建失败（这个 ABI 没编进去？）")
+            if (closed) return@Callable JsOutcome(JsStatus.ERROR, error = "常驻 JS 运行时已关闭")
+            val lock = handleLock.readLock()
+            lock.lock()
+            try {
+                if (closed) return@Callable JsOutcome(JsStatus.ERROR, error = "常驻 JS 运行时已关闭")
+                if (handle == 0L) handle = NativeQuickJs.create(bridge)
+                val current = handle
+                if (current == 0L) {
+                    return@Callable JsOutcome(JsStatus.ERROR, error = "QuickJS 常驻 runtime 创建失败（这个 ABI 没编进去？）")
+                }
+                val bytes = call(current)
+                    ?: return@Callable JsOutcome(JsStatus.ERROR, error = "QuickJS $label returned null")
+                parseJsEnvelope(bytes.toString(Charsets.UTF_8))
+            } finally {
+                lock.unlock()
             }
-            val bytes = call(current)
-                ?: return@Callable JsOutcome(JsStatus.ERROR, error = "QuickJS $label returned null")
-            parseJsEnvelope(bytes.toString(Charsets.UTF_8))
         })
         return try {
-            future.get(timeoutMs.coerceAtLeast(500), java.util.concurrent.TimeUnit.MILLISECONDS)
+            future.get(timeoutMs.coerceAtLeast(20), java.util.concurrent.TimeUnit.MILLISECONDS)
         } catch (timeout: java.util.concurrent.TimeoutException) {
             interrupt()
             // 给中断一个收尾窗口：脚本会在 20ms 轮询里看到标记并退回 interrupted。
@@ -164,13 +214,21 @@ class QuickJsSession(private val host: JsHost) : Closeable {
     override fun close() {
         if (closed) return
         closed = true
+        // 先中断正在执行的脚本，避免 destroy 任务在 2s 内排不上队而泄漏整块原生 JSRuntime。
+        interrupt()
         runCatching {
             executor.submit {
-                val current = handle
-                handle = 0
-                if (current != 0L) runCatching { NativeQuickJs.shutdown(current) }
-                if (current != 0L) runCatching { NativeQuickJs.destroy(current) }
-            }.get(2, java.util.concurrent.TimeUnit.SECONDS)
+                val lock = handleLock.writeLock()
+                lock.lock()
+                try {
+                    val current = handle
+                    handle = 0
+                    if (current != 0L) runCatching { NativeQuickJs.shutdown(current) }
+                    if (current != 0L) runCatching { NativeQuickJs.destroy(current) }
+                } finally {
+                    lock.unlock()
+                }
+            }.get(3, java.util.concurrent.TimeUnit.SECONDS)
         }
         executor.shutdownNow()
     }

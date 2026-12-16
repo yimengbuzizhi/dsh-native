@@ -212,6 +212,14 @@ private class WebShellBridge(
         view?.destroy()
     }
 
+    private fun jsQuoted(text: String): String =
+        JSONObject.quote(text)
+            .replace("\u2028", "\\u2028")
+            .replace("\u2029", "\\u2029")
+
+    private fun jsSafeJson(raw: String): String =
+        "(function(s){try{return JSON.parse(s);}catch(_){return null;}})(${jsQuoted(raw)})"
+
     /** 整段 HTML 片段 + state 推给页面（`#dsh-root` 的 innerHTML）。 */
     fun push(html: String, stateJson: String) {
         val view = webView ?: return
@@ -224,7 +232,7 @@ private class WebShellBridge(
             host.webContentReady = false
         }
         view.evaluateJavascript(
-            "window.__dshShell.render(${JSONObject.quote(html)}, $stateJson, $htmlRevision);",
+            "window.__dshShell.render(${jsQuoted(html)}, ${jsSafeJson(stateJson)}, $htmlRevision);",
             null,
         )
     }
@@ -265,7 +273,7 @@ private class WebShellBridge(
             val view = webView
             android.util.Log.i("DshWebShell", "command=$name id=$id -> ${result.take(160)}")
             view?.evaluateJavascript(
-                "window.__dshShell.commandResult(${JSONObject.quote(id)}, $result);",
+                "window.__dshShell.commandResult(${jsQuoted(id)}, ${jsSafeJson(result)});",
                 null,
             )
         }

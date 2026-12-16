@@ -24,11 +24,57 @@ object PluginOwnership {
     const val NATIVE = "native"
     const val NODE = "node"
 
+    /** 原生 QuickJS 适配层已内置 shim 的常见 DSH / Cordis / Schema / Node 标准库依赖。 */
+    val NATIVE_SHIMMED_PACKAGES: Set<String> = setOf(
+        "zod",
+        "schemastery",
+        "cordis",
+        "@deepseek-ai/cordis",
+        "@deepseek-ai/schemastery",
+        "@deepseek-ai/dsh",
+        "@deepseek-ai/dsh-core",
+        "@deepseek-ai/dsh-sdk",
+        "@deepseek-ai/dsh-plugin-sdk",
+        "@deepseek-ai/dsh-tools",
+        "@deepseek-ai/dsh-types",
+        "@deepseek-ai/dsh-protocol",
+        "path",
+        "fs",
+        "fs/promises",
+        "crypto",
+        "url",
+        "util",
+        "timers/promises",
+    )
+
     /** 稳定 id 的中文名；未知值原样返回（旧记录/手改 JSON 不崩）。 */
     fun label(id: String?): String = when (id) {
         NODE -> "Node"
         NATIVE -> "原生"
         else -> id?.takeIf { it.isNotBlank() } ?: "原生"
+    }
+
+    /**
+     * 评估一个 DSH `package.json` 是否适合优先使用原生 QuickJS 适配层尝试运行：
+     * 仅依赖 `@deepseek-ai/...`、已 shim 的基础包或 `node:` 内置子集时返回 true；
+     * 若显式声明了第三方外部 runtime 依赖（如 sqlite3、playwright 等）返回 false。
+     */
+    fun canTryNativeShim(root: JsonObject): Boolean {
+        val runtimeDeps = (root["dependencies"] as? JsonObject)?.keys.orEmpty()
+        if (runtimeDeps.isEmpty()) return true
+        return runtimeDeps.all { pkg -> isNativeShimmedPackage(pkg) }
+    }
+
+    fun isNativeShimmedPackage(pkg: String): Boolean {
+        val clean = pkg.trim()
+        if (clean.isEmpty()) return true
+        if (clean in NATIVE_SHIMMED_PACKAGES) return true
+        if (clean.startsWith("@deepseek-ai/")) return true
+        if (clean.startsWith("node:")) {
+            val bare = clean.removePrefix("node:")
+            return bare in NATIVE_SHIMMED_PACKAGES
+        }
+        return false
     }
 
     data class Detection(

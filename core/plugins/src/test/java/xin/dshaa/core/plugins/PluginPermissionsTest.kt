@@ -229,13 +229,17 @@ class PluginPermissionsTest {
 
     @Test
     fun loopbackAndPrivateRangesDetected() {
-        listOf("localhost", "127.0.0.1", "::1", "0.0.0.0", "169.254.1.1").forEach {
+        listOf("localhost", "127.0.0.1", "::1", "0.0.0.0", "169.254.1.1", "[::ffff:7f00:1]", "[::ffff:127.0.0.1]", "2130706433").forEach {
             assertTrue(PluginPermissions.isLoopbackOrLocal(it), it)
         }
-        listOf("10.1.2.3", "192.168.1.1", "172.20.0.1").forEach {
+        listOf("10.1.2.3", "192.168.1.1", "172.20.0.1", "[fc00::1]", "[fd12:3456::1]", "[::ffff:10.0.0.1]").forEach {
             assertTrue(PluginPermissions.isPrivate(it), it)
         }
-        assertFalse(PluginPermissions.isLoopbackOrLocal("api.example.com"))
+        // fc*/fd* 合法域名不能被误杀
+        listOf("api.example.com", "fc2.com", "fdic.gov").forEach {
+            assertFalse(PluginPermissions.isLoopbackOrLocal(it), it)
+            assertFalse(PluginPermissions.isPrivate(it), it)
+        }
         assertFalse(PluginPermissions.isPrivate("8.8.8.8"))
     }
 

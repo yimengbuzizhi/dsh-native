@@ -127,15 +127,27 @@ class NodePluginInstaller(
         if (!targetPath.startsWith(pluginsDir.canonicalPath + File.separator)) {
             error("插件目录名不合法：$dirName")
         }
-        target.deleteRecursively()
-        target.mkdirs()
+        // 先解压并校验到独立暂存目录，全部通过后再原子替换旧插件，防止坏包破坏性清空已有插件。
+        val staging = File(pluginsDir, ".staging-$dirName-${System.nanoTime()}")
+        val backup = File(pluginsDir, ".backup-$dirName-${System.nanoTime()}")
+        staging.mkdirs()
+        var movedOldToBackup = false
         try {
-            extractZip(bytes, target, root)
-            val entry = entryPoint(target)
+            extractZip(bytes, staging, root)
+            val entry = entryPoint(staging)
             if (entry.split('/').any { it == ".." } || entry.startsWith("/")) {
                 error("插件入口路径不合法：$entry")
             }
-            val meta = metaOf(target) ?: Meta(id = dirName, name = dirName, version = "0.0.0")
+            val meta = metaOf(staging) ?: Meta(id = dirName, name = dirName, version = "0.0.0")
+            if (target.exists()) {
+                if (!target.renameTo(backup)) {
+                    error("无法暂存旧插件目录：$dirName")
+                }
+                movedOldToBackup = true
+            }
+            if (!staging.renameTo(target)) {
+                error("无法落盘新插件目录：$dirName")
+            }
             val installed = Installed(
                 id = meta.id,
                 name = meta.name,
@@ -145,6 +157,7 @@ class NodePluginInstaller(
                 hasClient = meta.hasClient,
             )
             addModule(installed, resetConfig = resetConfig)
+            if (movedOldToBackup) runCatching { backup.deleteRecursively() }
             Log.i(
                 TAG,
                 "node plugin installed: ${installed.module} (${names.size} entries, root=${root ?: "none"}, " +
@@ -152,8 +165,11 @@ class NodePluginInstaller(
             )
             installed
         } catch (failure: Throwable) {
-            // 解到一半失败：清掉半成品目录，但不动旧清单（旧条目还在，宿主会报加载失败）。
-            runCatching { target.deleteRecursively() }
+            runCatching { staging.deleteRecursively() }
+            if (movedOldToBackup && backup.exists()) {
+                runCatching { target.deleteRecursively() }
+                runCatching { backup.renameTo(target) }
+            }
             throw failure
         }
     }

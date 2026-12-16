@@ -434,32 +434,85 @@ object PluginPermissions {
         }
     }
 
+    /** 判断是否是纯 IPv6 字面量（含冒号），仅对此类字面量解析地址而不触发 DNS。 */
+    private fun parseIpLiteralOrNull(host: String): java.net.InetAddress? {
+        val h = host.trim().lowercase().removeSurrounding("[", "]")
+        if (h.isEmpty()) return null
+        val looksV6 = h.contains(':') && h.all { it in '0'..'9' || it in 'a'..'f' || it == ':' || it == '.' }
+        val looksV4 = h.all { it in '0'..'9' || it == '.' } && h.contains('.')
+        if (!looksV6 && !looksV4) return null
+        return runCatching { java.net.InetAddress.getByName(h) }.getOrNull()
+    }
+
     /** 本机 / 链路本地地址：任何权限都不允许（防插件打自己或内网控制面）。 */
     fun isLoopbackOrLocal(host: String): Boolean {
         val h = host.trim().lowercase().removeSurrounding("[", "]")
         if (h == "localhost" || h.endsWith(".localhost")) return true
-        if (h == "::1" || h == "0:0:0:0:0:0:0:1" || h == "::" ) return true
-        if (h == "0.0.0.0") return true
-        val v4 = h.split('.')
-        if (v4.size == 4) {
-            val a = v4[0].toIntOrNull() ?: return false
-            val b = v4[1].toIntOrNull() ?: return false
-            if (a == 127 || a == 0) return true
-            if (a == 169 && b == 254) return true
+        if (h == "::1" || h == "0:0:0:0:0:0:0:1" || h == "::" || h == "0.0.0.0") return true
+        // 拦截纯十进制/十六进制整数 IPv4（如 2130706433 = 127.0.0.1，0x7f000001）
+        if (h.isNotEmpty() && (h.all { it in '0'..'9' } || (h.startsWith("0x") && h.length > 2 && h.drop(2).all { it in '0'..'9' || it in 'a'..'f' }))) {
+            return true
+        }
+        val literal = parseIpLiteralOrNull(h)
+        if (literal != null) {
+            return isBlockedAddress(literal, allowPrivate = true)
         }
         return false
     }
 
     /** 内网地址：只有 `net:any` 才允许（`net:<host>` 明确写了内网域名/IP 也仍然拦）。 */
     fun isPrivate(host: String): Boolean {
-        val h = host.trim().lowercase().removeSurrounding("[", "]")
-        val v4 = h.split('.')
-        if (v4.size != 4) return false
-        val a = v4[0].toIntOrNull() ?: return false
-        val b = v4[1].toIntOrNull() ?: return false
-        return a == 10 ||
+        val literal = parseIpLiteralOrNull(host) ?: return false
+        return isBlockedAddress(literal, allowPrivate = false) && !isBlockedAddress(literal, allowPrivate = true)
+    }
+
+    private fun isBlockedIpv4Bytes(a: Int, b: Int, c: Int, allowPrivate: Boolean): Boolean {
+        // 0.0.0.0/8, 127.0.0.0/8, 169.254.0.0/16, 224.0.0.0/4 (multicast), 240.0.0.0/4 (reserved/broadcast)
+        if (a == 0 || a == 127 || (a == 169 && b == 254) || a >= 224) return true
+        val isPriv = a == 10 ||
             (a == 172 && b in 16..31) ||
             (a == 192 && b == 168) ||
-            (a == 100 && b in 64..127)
+            (a == 100 && b in 64..127) ||
+            (a == 192 && b == 0 && c == 0) ||
+            (a == 198 && (b == 18 || b == 19))
+        return !allowPrivate && isPriv
+    }
+
+    /** 校验 DNS 解析后的实际 IP，拦截 loopback/link-local/多播/未指定/保留网段及（默认）私网/CGNAT/ULA/NAT64/6to4/Teredo。 */
+    fun isBlockedAddress(addr: java.net.InetAddress, allowPrivate: Boolean = false): Boolean {
+        if (addr.isLoopbackAddress || addr.isLinkLocalAddress || addr.isAnyLocalAddress || addr.isMulticastAddress) {
+            return true
+        }
+        val raw = addr.address
+        if (raw.size == 4) {
+            return isBlockedIpv4Bytes(raw[0].toInt() and 0xFF, raw[1].toInt() and 0xFF, raw[2].toInt() and 0xFF, allowPrivate)
+        } else if (raw.size == 16) {
+            // IPv4-mapped IPv6 (::ffff:0:0/96)
+            val isV4Mapped = (0..9).all { raw[it].toInt() == 0 } &&
+                (raw[10].toInt() and 0xFF) == 0xFF && (raw[11].toInt() and 0xFF) == 0xFF
+            if (isV4Mapped) {
+                return isBlockedIpv4Bytes(raw[12].toInt() and 0xFF, raw[13].toInt() and 0xFF, raw[14].toInt() and 0xFF, allowPrivate)
+            }
+            val b0 = raw[0].toInt() and 0xFF
+            val b1 = raw[1].toInt() and 0xFF
+            // NAT64 well-known prefix 64:ff9b::/96 -> embedded IPv4 in last 4 bytes
+            val isNat64 = b0 == 0x00 && b1 == 0x64 &&
+                (raw[2].toInt() and 0xFF) == 0xFF && (raw[3].toInt() and 0xFF) == 0x9B &&
+                (4..11).all { raw[it].toInt() == 0 }
+            if (isNat64) {
+                return isBlockedIpv4Bytes(raw[12].toInt() and 0xFF, raw[13].toInt() and 0xFF, raw[14].toInt() and 0xFF, allowPrivate)
+            }
+            // 6to4 2002::/16 -> embedded IPv4 in bytes 2..5
+            if (b0 == 0x20 && b1 == 0x02) {
+                return isBlockedIpv4Bytes(raw[2].toInt() and 0xFF, raw[3].toInt() and 0xFF, raw[4].toInt() and 0xFF, allowPrivate)
+            }
+            // Teredo 2001:0000::/32
+            if (b0 == 0x20 && b1 == 0x01 && raw[2].toInt() == 0 && raw[3].toInt() == 0) {
+                return !allowPrivate
+            }
+            val isUla = (b0 and 0xFE) == 0xFC
+            if (!allowPrivate && (addr.isSiteLocalAddress || isUla)) return true
+        }
+        return false
     }
 }

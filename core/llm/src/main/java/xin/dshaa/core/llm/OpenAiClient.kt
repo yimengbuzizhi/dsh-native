@@ -66,7 +66,8 @@ class OpenAiClient(
 
         val call = http.newCall(httpRequest)
         val parent = currentCoroutineContext()
-        parent.job.invokeOnCompletion { call.cancel() }
+        @OptIn(kotlinx.coroutines.InternalCoroutinesApi::class)
+        val cancelHandle = parent.job.invokeOnCompletion(onCancelling = true) { call.cancel() }
 
         try {
             call.execute().use { response ->
@@ -113,6 +114,22 @@ class OpenAiClient(
                             val obj = runCatching {
                                 ProtocolJson.json.parseToJsonElement(sse.payload).jsonObject
                             }.getOrNull() ?: continue
+                            // 处理 OpenRouter / vLLM / OneAPI 等在 HTTP 200 SSE 流中途返回的错误帧（兼容对象与字符串形态）。
+                            val rawErr = obj["error"]
+                            if (rawErr != null && rawErr !is kotlinx.serialization.json.JsonNull) {
+                                val streamErr = runCatching { rawErr.jsonObject }.getOrNull()
+                                val msg = if (streamErr != null) {
+                                    streamErr["message"]?.jsonPrimitive?.contentOrNull
+                                        ?: streamErr.toString().take(300)
+                                } else {
+                                    runCatching { rawErr.jsonPrimitive.contentOrNull }.getOrNull()
+                                        ?: rawErr.toString().take(300)
+                                }
+                                val code = streamErr?.get("code")?.jsonPrimitive?.contentOrNull
+                                    ?: streamErr?.get("type")?.jsonPrimitive?.contentOrNull
+                                emit(LlmEvent.Failed(message = msg, code = code, retryable = false))
+                                return@use
+                            }
                             val update = parseUsage(obj)
                             usage = usage.merge(update)
                             if (!started) {
@@ -207,9 +224,13 @@ class OpenAiClient(
                     emit(LlmEvent.MessageStop)
                 }
             }
+        } catch (e: kotlinx.coroutines.CancellationException) {
+            throw e
         } catch (e: Exception) {
-            if (!currentCoroutineContext().isActive) return@flow
+            if (!currentCoroutineContext().isActive) throw kotlinx.coroutines.CancellationException("cancelled", e)
             emit(LlmEvent.Failed(e.message ?: e.javaClass.simpleName, retryable = true))
+        } finally {
+            cancelHandle.dispose()
         }
     }.flowOn(Dispatchers.IO)
 
@@ -388,13 +409,6 @@ class OpenAiClient(
     companion object {
         private val JSON = "application/json; charset=utf-8".toMediaType()
 
-        fun defaultClient(): OkHttpClient = OkHttpClient.Builder()
-            .connectTimeout(20, TimeUnit.SECONDS)
-            // M79（用户 2026-11-12「发消息长时间没反应」）：以前是 0=永不超时，
-            // 服务端假死时这一轮会永远挂着；3 分钟内一个字节都没来就按网络错误收口。
-            .readTimeout(180, TimeUnit.SECONDS)
-            .writeTimeout(60, TimeUnit.SECONDS)
-            .retryOnConnectionFailure(true)
-            .build()
+        fun defaultClient(): OkHttpClient = LlmClient.defaultClient()
     }
 }

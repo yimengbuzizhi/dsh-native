@@ -108,10 +108,13 @@ fun NativePageDispatch(
             val conversation = vm.conversation
             val current = conversation.state
             if (current != null) {
-                // M87-C：把插件插槽注册表和「当前会话有没有消息」交给聊天页（输入条上方 / 工具卡 body）。
+                // M87-C：用 derivedStateOf 隔离空/非空状态，避免流式输出每 33ms 触发整个 NativePageDispatch 重组。
+                val hasCurrentMessages = androidx.compose.runtime.remember(current) {
+                    androidx.compose.runtime.derivedStateOf { current.messages.isNotEmpty() }
+                }.value
                 CompositionLocalProvider(
                     LocalSlotRegistry provides vm.slotRegistry,
-                    LocalSlotHasMessages provides current.messages.isNotEmpty(),
+                    LocalSlotHasMessages provides hasCurrentMessages,
                 ) {
                 // 远程来源每次切换都要换一棵 ChatScreen（stateKey 带 profile/generation），
                 // 但本机会话的 stateKey 里还带 sessionId，而新会话的 sessionId 是在第一条消息

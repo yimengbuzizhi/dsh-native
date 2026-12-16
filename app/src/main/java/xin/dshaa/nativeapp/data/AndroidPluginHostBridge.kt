@@ -166,7 +166,19 @@ class AndroidPluginHostBridge(private val app: Application) : PluginHostBridge {
             if (mode == "decompress") {
                 java.io.FileInputStream(input).use { raw ->
                     com.github.luben.zstd.ZstdInputStream(raw).use { z ->
-                        java.io.FileOutputStream(output).use { out -> z.copyTo(out) }
+                        java.io.FileOutputStream(output).use { out ->
+                            val buf = ByteArray(16 * 1024)
+                            var total = 0L
+                            while (true) {
+                                val read = z.read(buf)
+                                if (read < 0) break
+                                total += read
+                                if (total > MAX_ZSTD_OUTPUT_BYTES) {
+                                    throw java.io.IOException("解压体积超过上限（>${MAX_ZSTD_OUTPUT_BYTES / 1024 / 1024}MB）")
+                                }
+                                out.write(buf, 0, read)
+                            }
+                        }
                     }
                 }
             } else {
@@ -270,13 +282,15 @@ class AndroidPluginHostBridge(private val app: Application) : PluginHostBridge {
     }
 
     private fun stopApp(packageName: String): String {
-        if (packageName.isBlank()) return fail("packageName 不能为空")
+        val pkg = packageName.trim()
+        if (pkg.isEmpty()) return fail("packageName 不能为空")
+        if (!PACKAGE_NAME_REGEX.matches(pkg)) return fail("非法包名：$pkg")
         if (!DeviceShell.canUseShellIdentity()) {
-            return appOp("stop", packageName, false, "停止其他应用需要 Shizuku 或 root（当前都没有）")
+            return appOp("stop", pkg, false, "停止其他应用需要 Shizuku 或 root（当前都没有）")
         }
-        val result = runBlocking { DeviceShell.run("am force-stop $packageName", ShellIdentity.DEFAULT) }
-        val detail = if (result.success) "已停止 $packageName" else (result.stderr.ifBlank { result.stdout }).take(500)
-        return appOp("stop", packageName, result.success, detail)
+        val result = runBlocking { DeviceShell.run("am force-stop $pkg", ShellIdentity.DEFAULT) }
+        val detail = if (result.success) "已停止 $pkg" else (result.stderr.ifBlank { result.stdout }).take(500)
+        return appOp("stop", pkg, result.success, detail)
     }
 
     private fun appOp(type: String, packageName: String, success: Boolean, details: String): String = ok {
@@ -443,7 +457,7 @@ class AndroidPluginHostBridge(private val app: Application) : PluginHostBridge {
                 fail(NO_A11Y)
             }
         }
-        if (!Regex("^[A-Za-z0-9_.-]+$").matches(key)) return fail("非法按键：$key")
+        if (!KEYCODE_REGEX.matches(key)) return fail("非法按键：$key")
         val result = runBlocking { DeviceShell.run("input keyevent $key", ShellIdentity.DEFAULT) }
         return if (result.success) {
             uiOk("press_key", "已按 $key", null, null)
@@ -526,19 +540,24 @@ class AndroidPluginHostBridge(private val app: Application) : PluginHostBridge {
         }
     }
 
-    private fun captureScreenshot(): String {        if (!A11y.isReady()) return fail(NO_A11Y)
+    private fun captureScreenshot(): String {
+        if (!A11y.isReady()) return fail(NO_A11Y)
         val bitmap = runBlocking { A11y.screenshot() } ?: return fail("截图失败（需要 Android 11+ 且无障碍已连接）")
-        val dir = File(app.filesDir, "screenshots").apply { mkdirs() }
-        val stamp = SimpleDateFormat("yyyyMMdd-HHmmss", Locale.US).format(Date())
-        val file = File(dir, "plugin-shot-$stamp.png")
-        val saved = runCatching {
-            file.outputStream().use { bitmap.compress(android.graphics.Bitmap.CompressFormat.PNG, 100, it) }
-        }.isSuccess
-        if (!saved) return fail("截图写文件失败：${file.absolutePath}")
-        return ok {
-            put("path", file.absolutePath)
-            put("width", bitmap.width)
-            put("height", bitmap.height)
+        return try {
+            val dir = File(app.filesDir, "screenshots").apply { mkdirs() }
+            val stamp = SimpleDateFormat("yyyyMMdd-HHmmss", Locale.US).format(Date())
+            val file = File(dir, "plugin-shot-$stamp.png")
+            val saved = runCatching {
+                file.outputStream().use { bitmap.compress(android.graphics.Bitmap.CompressFormat.PNG, 100, it) }
+            }.isSuccess
+            if (!saved) return fail("截图写文件失败：${file.absolutePath}")
+            ok {
+                put("path", file.absolutePath)
+                put("width", bitmap.width)
+                put("height", bitmap.height)
+            }
+        } finally {
+            runCatching { bitmap.recycle() }
         }
     }
 
@@ -603,5 +622,8 @@ class AndroidPluginHostBridge(private val app: Application) : PluginHostBridge {
         /** `getPageInfo` 的节点预算：和 `dump_ui` 默认 250 同量级，别把整棵树塞进模型上下文。 */
         const val MAX_UI_NODES = 250
         const val MAX_UI_DEPTH = 24
+        const val MAX_ZSTD_OUTPUT_BYTES = 128L * 1024 * 1024
+        val PACKAGE_NAME_REGEX = Regex("^[A-Za-z][A-Za-z0-9_]*(\\.[A-Za-z][A-Za-z0-9_]*)+$")
+        val KEYCODE_REGEX = Regex("^([0-9]{1,4}|KEYCODE_[A-Z0-9_]+)$", RegexOption.IGNORE_CASE)
     }
 }
