@@ -42,6 +42,11 @@ data class LoadingSnapshotRefresh(val snapshot: LoadingSnapshot, val unavailable
  * A persisted snapshot is last validated state, not proof about edits made outside host mutation APIs.
  */
 class LoadingSnapshotStore(private val file: File) {
+    private var cachedMtime: Long = Long.MIN_VALUE
+    private var cachedLength: Long = Long.MIN_VALUE
+    private var cachedSnapshot: LoadingSnapshot? = null
+    private var cachePopulated: Boolean = false
+
     companion object {
         const val MAX_SNAPSHOT_BYTES = LoadingSpec.MAX_BYTES + 8 * 1024
         fun defaultSnapshot(): LoadingSnapshot = snapshotOf(
@@ -58,22 +63,44 @@ class LoadingSnapshotStore(private val file: File) {
 
     /** null means missing/corrupt/oversized/wrong selection; callers immediately use defaultSnapshot(). */
     @Synchronized
-    fun read(selection: String? = null): LoadingSnapshot? = runCatching {
-        if (!file.isFile || file.length() > MAX_SNAPSHOT_BYTES || Files.isSymbolicLink(file.toPath())) return null
-        val obj = Json.parseToJsonElement(file.readText(Charsets.UTF_8)).jsonObject
-        require(obj["protocol"]?.jsonPrimitive?.content == LoadingSpec.VERSION)
-        val selected = obj.getValue("selection").jsonPrimitive.content
-        if (selection != null && normalizeSelection(selection) != selected) return null
-        val loading = LoadingSpec.parse(obj.getValue("loading")).loading ?: return null
-        val owner = obj.getValue("ownerPlugin").jsonPrimitive.content
-        val version = obj.getValue("ownerVersion").jsonPrimitive.content
-        val installedAt = obj.getValue("ownerInstalledAt").jsonPrimitive.long
-        val revision = obj.getValue("revision").jsonPrimitive.content
-        val grantStamp = obj.getValue("grantStamp").jsonPrimitive.content
-        val expected = snapshotOf(selected, owner, version, installedAt, grantStamp, loading)
-        require(revision == expected.revision)
-        expected
-    }.getOrNull()
+    fun read(selection: String? = null): LoadingSnapshot? {
+        if (!file.isFile || file.length() > MAX_SNAPSHOT_BYTES || Files.isSymbolicLink(file.toPath())) {
+            cachedSnapshot = null
+            cachePopulated = true
+            cachedMtime = Long.MIN_VALUE
+            cachedLength = Long.MIN_VALUE
+            return null
+        }
+        val mtime = file.lastModified()
+        val len = file.length()
+        val loaded = if (cachePopulated && mtime == cachedMtime && len == cachedLength) {
+            cachedSnapshot
+        } else {
+            val parsed = runCatching {
+                val obj = Json.parseToJsonElement(file.readText(Charsets.UTF_8)).jsonObject
+                require(obj["protocol"]?.jsonPrimitive?.content == LoadingSpec.VERSION)
+                val selected = obj.getValue("selection").jsonPrimitive.content
+                val loading = LoadingSpec.parse(obj.getValue("loading")).loading ?: return@runCatching null
+                val owner = obj.getValue("ownerPlugin").jsonPrimitive.content
+                val version = obj.getValue("ownerVersion").jsonPrimitive.content
+                val installedAt = obj.getValue("ownerInstalledAt").jsonPrimitive.long
+                val revision = obj.getValue("revision").jsonPrimitive.content
+                val grantStamp = obj.getValue("grantStamp").jsonPrimitive.content
+                val expected = snapshotOf(selected, owner, version, installedAt, grantStamp, loading)
+                require(revision == expected.revision)
+                expected
+            }.getOrNull()
+            cachedSnapshot = parsed
+            cachePopulated = true
+            cachedMtime = mtime
+            cachedLength = len
+            parsed
+        }
+        if (loaded != null && selection != null && normalizeSelection(selection) != loaded.selection) {
+            return null
+        }
+        return loaded
+    }
 
     /** Selection is builtin.loading.native, pluginId, or pluginId#loadingId; no implicit shell selection. */
     @Synchronized
@@ -127,6 +154,10 @@ class LoadingSnapshotStore(private val file: File) {
             staging.outputStream().use { out -> out.write(bytes); out.fd.sync() }
             // API 26+, same-directory move. Failure leaves old complete snapshot intact.
             Files.move(staging.toPath(), target.toPath(), StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING)
+            cachedSnapshot = snapshot
+            cachePopulated = true
+            cachedMtime = target.lastModified()
+            cachedLength = target.length()
         } finally {
             if (staging.exists()) check(staging.delete()) { "加载页暂存文件清理失败" }
         }

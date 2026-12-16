@@ -61,7 +61,12 @@ class FloatingBallService : Service(), FloatingWindowManager.Callback {
      * 反馈悬浮窗消失；真机上是 result 气泡卡住 + 球不回来，见 FloatingChatWindow）。
      */
     private fun ensureWindow(): Boolean {
-        if (::windowManager.isInitialized) return true
+        if (::windowManager.isInitialized) {
+            if (running) return true
+            val ok = windowManager.show()
+            running = ok
+            return ok
+        }
         if (!Settings.canDrawOverlays(this)) return false
         acquireWakeLock()
         state = FloatingWindowState(this)

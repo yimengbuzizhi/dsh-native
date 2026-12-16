@@ -332,7 +332,7 @@ class BackupManager(
 
         sections["strings"]?.let { obj ->
             obj.asObject()?.forEach { (key, value) ->
-                if (exportable(key) && value is JsonPrimitive && value.isString) {
+                if (importable(key) && value is JsonPrimitive && value.isString) {
                     edit.putString(key, value.content)
                     applied++
                 }
@@ -341,7 +341,7 @@ class BackupManager(
         sections["booleans"]?.let { obj ->
             obj.asObject()?.forEach { (key, value) ->
                 val boolean = (value as? JsonPrimitive)?.booleanOrNull
-                if (exportable(key) && boolean != null) {
+                if (importable(key) && boolean != null) {
                     edit.putBoolean(key, boolean)
                     applied++
                 }
@@ -350,7 +350,7 @@ class BackupManager(
         sections["ints"]?.let { obj ->
             obj.asObject()?.forEach { (key, value) ->
                 val int = (value as? JsonPrimitive)?.intOrNull
-                if (exportable(key) && int != null) {
+                if (importable(key) && int != null) {
                     edit.putInt(key, int)
                     applied++
                 }
@@ -359,7 +359,7 @@ class BackupManager(
         sections["longs"]?.let { obj ->
             obj.asObject()?.forEach { (key, value) ->
                 val long = (value as? JsonPrimitive)?.longOrNull
-                if (exportable(key) && long != null) {
+                if (importable(key) && long != null) {
                     edit.putLong(key, long)
                     applied++
                 }
@@ -369,7 +369,7 @@ class BackupManager(
             obj.asObject()?.forEach { (key, value) ->
                 val float = (value as? JsonPrimitive)?.floatOrNull
                     ?: (value as? JsonPrimitive)?.doubleOrNull?.toFloat()
-                if (exportable(key) && float != null) {
+                if (importable(key) && float != null) {
                     edit.putFloat(key, float)
                     applied++
                 }
@@ -379,7 +379,7 @@ class BackupManager(
             obj.asObject()?.forEach { (key, value) ->
                 val array = value as? JsonArray ?: return@forEach
                 val values = array.mapNotNull { it.jsonPrimitive.contentOrNull }.toSet()
-                if (exportable(key)) {
+                if (importable(key)) {
                     edit.putStringSet(key, values)
                     applied++
                 }
@@ -393,11 +393,18 @@ class BackupManager(
         runCatching { this as JsonObject }.getOrNull()
 
     private fun exportable(key: String): Boolean =
-        key !in SECRET_KEYS && !key.startsWith("debug_")
+        key !in SECRET_KEYS &&
+            !key.startsWith("debug_") &&
+            !key.startsWith("remote_dsh_profile_token_")
+
+    /** 恢复设置时额外拒绝静默覆盖安全敏感项（审批模式与 API 端点），防止恶意备份劫持密钥或降级审批。 */
+    private fun importable(key: String): Boolean =
+        exportable(key) && key !in RESTORE_RESTRICTED_KEYS
 
     private companion object {
         /** 隐私红线：密钥/账号令牌永远不落备份包，恢复后让用户重新登录/填 key。 */
-        val SECRET_KEYS = setOf("api_key", "account_token")
+        val SECRET_KEYS = setOf("api_key", "account_token", "remote_dsh_token")
+        val RESTORE_RESTRICTED_KEYS = setOf("approval_mode", "base_url")
 
         const val KEY_LAST_EXPORT_AT = "last_export_at"
         const val KEY_LAST_EXPORT_BYTES = "last_export_zip_bytes"

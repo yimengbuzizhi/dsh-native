@@ -209,29 +209,48 @@ object DeviceShell : ShellRunner {
         if (!ShellIdentityLauncher.isAarch64Executable(header)) {
             return LauncherStatus.missing("launcher ELF 不是 AArch64：${source.absolutePath}")
         }
+        // 直接从只读的 APK nativeLibraryDir 执行，防止 App 可写目录里的副本被篡改后借 su 提权到 root。
+        if (source.canExecute()) {
+            return LauncherStatus.ready(source.absolutePath)
+        }
         val dir = ShellIdentityLauncher.installedFile(context.filesDir).parentFile
             ?: return LauncherStatus.missing("无法解析 launcher 安装目录：${context.filesDir}")
         if (!dir.isDirectory && !dir.mkdirs()) {
             return LauncherStatus.missing("创建 launcher 目录失败：${dir.absolutePath}")
         }
         val target = ShellIdentityLauncher.installedFile(context.filesDir)
-        if (!target.isFile || target.length() != source.length()) {
+        val sourceSha = sha256(source)
+        val targetMatches = target.isFile && target.length() == source.length() && sha256(target) == sourceSha
+        if (!targetMatches) {
             runCatching {
                 source.inputStream().use { input -> target.outputStream().use { input.copyTo(it) } }
             }.onFailure {
                 return LauncherStatus.missing("复制 launcher 失败：${it.message ?: it.javaClass.simpleName}")
             }
         }
-        if (target.length() != source.length()) {
+        if (target.length() != source.length() || sha256(target) != sourceSha) {
             return LauncherStatus.missing(
-                "launcher 复制后长度不一致（源 ${source.length()}B / 目标 ${target.length()}B）：${target.absolutePath}",
+                "launcher 校验失败（源与副本不一致）：${target.absolutePath}",
             )
         }
-        if (!target.setExecutable(true, false)) {
+        if (!target.setExecutable(true, true)) {
             return LauncherStatus.missing("launcher chmod 失败：${target.absolutePath}")
         }
         return LauncherStatus.ready(target.absolutePath)
     }
+
+    private fun sha256(file: File): String? = runCatching {
+        val digest = java.security.MessageDigest.getInstance("SHA-256")
+        file.inputStream().use { input ->
+            val buf = ByteArray(16 * 1024)
+            while (true) {
+                val n = input.read(buf)
+                if (n <= 0) break
+                digest.update(buf, 0, n)
+            }
+        }
+        digest.digest().joinToString("") { "%02x".format(it) }
+    }.getOrNull()
 
     /**
      * 「为什么没有 shell 身份 / 为什么 root 也可能失败」的完整文案：
@@ -639,13 +658,29 @@ object DeviceShell : ShellRunner {
         return out
     }
 
+    private fun drainQuietly(input: java.io.InputStream) {
+        runCatching {
+            input.use { stream ->
+                val buf = ByteArray(4096)
+                while (stream.read(buf) >= 0) {
+                    // discard stderr bytes to prevent pipe deadlock
+                }
+            }
+        }
+    }
+
     private fun runShizukuBytes(command: String): ByteArray? = runCatching {
         val binder = Shizuku.getBinder() ?: error("Shizuku binder 未收到")
         val service = IShizukuService.Stub.asInterface(ShizukuBinderWrapper(binder))
             ?: error("IShizukuService 代理为空")
         val remote = service.newProcess(arrayOf("sh", "-c", command), null, null)
+        // 并发排空 stderr，避免子进程写满 64KB 管道缓冲导致死锁（兼容 API 26+，不用 API 33 nullOutputStream）。
+        val errDrainer = Thread({
+            drainQuietly(ParcelFileDescriptor.AutoCloseInputStream(remote.errorStream))
+        }, "dsh-shizuku-err-drain").apply { isDaemon = true; start() }
         val out = ParcelFileDescriptor.AutoCloseInputStream(remote.inputStream).use { it.readBytes() }
         val exit = runCatching { remote.waitFor() }.getOrDefault(-1)
+        runCatching { errDrainer.join(1_000) }
         runCatching { remote.destroy() }
         if (exit == 0 && out.isNotEmpty()) out else null
     }.getOrNull()
@@ -661,10 +696,14 @@ object DeviceShell : ShellRunner {
 
     private fun runProcessBytes(argv: List<String>): ByteArray? = runCatching {
         val process = ProcessBuilder(argv).redirectErrorStream(false).start()
-        // 先读完 stdout 再 waitFor，避免管道写满把子进程卡死。
+        val errDrainer = Thread({
+            drainQuietly(process.errorStream)
+        }, "dsh-proc-err-drain").apply { isDaemon = true; start() }
+        // 先读完 stdout 再 waitFor，同时后台排空 stderr 避免管道写满死锁。
         val out = process.inputStream.use { it.readBytes() }
         val finished = process.waitFor(15, TimeUnit.SECONDS)
         if (!finished) process.destroyForcibly()
+        runCatching { errDrainer.join(1_000) }
         if (finished && process.exitValue() == 0 && out.isNotEmpty()) out else null
     }.getOrNull()
 

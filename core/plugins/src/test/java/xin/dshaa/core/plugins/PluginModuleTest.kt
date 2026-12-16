@@ -584,4 +584,47 @@ class PluginModuleTest {
         assertFalse(PluginModule.parseDryRun("""{"applied":true,"tools":[]}""").storageHooks)
         assertFalse(PluginModule.parseDryRun("""{"applied":true,"tools":[],"storageHooks":{}}""").storageHooks)
     }
+
+    @Test
+    fun stripsTypeScriptTypeImportsAndExports() {
+        val module = PluginModule.transform(
+            """
+            import type { Context } from '@deepseek-ai/dsh-core'
+            import { type ToolDef, defineTool } from '@deepseek-ai/dsh-tools'
+            import { type OnlyA, type OnlyB } from 'types-only'
+            export type MyAlias = string
+            export type { ToolDef }
+            export const name = 'ts-dsh-plugin'
+            export function setup(ctx) { ctx.tools.register(defineTool({ name: 'ok', description: 'ok' })) }
+            """.trimIndent(),
+        )
+        assertFalse(module.code.contains("import type"))
+        assertFalse(module.code.contains("export type"))
+        assertFalse(module.code.contains("types-only"))
+        assertTrue(module.code.contains("const { defineTool } = __dshm1;"))
+        assertEquals(listOf("@deepseek-ai/dsh-tools"), module.imports)
+        assertEquals(listOf("name", "setup"), module.exports.map { it.exported }.sorted())
+    }
+
+    @Test
+    fun dryRunScriptIncludesDshCompatibilityShims() {
+        val module = PluginModule.transform(
+            """
+            import { z } from 'zod'
+            import { defineTool } from '@deepseek-ai/dsh-core'
+            export default function (ctx) {
+              ctx.logger('demo').info('boot')
+              ctx.tool(defineTool({ name: 'ping', parameters: z.object({ msg: z.string() }), execute: () => 'pong' }))
+            }
+            """.trimIndent(),
+        )
+        val script = PluginModule.dryRunScript(module)
+        assertTrue(script.contains("name === '@deepseek-ai/schemastery' || name === 'schemastery' || name === 'zod'"))
+        assertTrue(script.contains("name === '@deepseek-ai/cordis' || name === 'cordis'"))
+        assertTrue(script.contains("name === 'node:crypto' || name === 'crypto'"))
+        assertTrue(script.contains("name === 'node:url' || name === 'url'"))
+        assertTrue(script.contains("const __dshLoggerFn = function"))
+        assertTrue(script.contains("typeof __e.setup === 'function'"))
+        assertTrue(script.contains("typeof __e.default === 'function'"))
+    }
 }

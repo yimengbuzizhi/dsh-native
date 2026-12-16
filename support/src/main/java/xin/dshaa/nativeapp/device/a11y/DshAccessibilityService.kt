@@ -9,8 +9,6 @@ import android.os.Build
 import android.util.Log
 import android.view.accessibility.AccessibilityEvent
 import android.view.accessibility.AccessibilityNodeInfo
-import java.util.concurrent.CountDownLatch
-import java.util.concurrent.TimeUnit
 
 /**
  * 无障碍服务（Operit 的设备 UI 自动化能力的原生替代）：
@@ -189,53 +187,79 @@ object A11y {
     suspend fun swipe(x1: Float, y1: Float, x2: Float, y2: Float, durationMs: Long = 300): Boolean =
         gesture(durationMs) { path -> path.moveTo(x1, y1); path.lineTo(x2, y2) }
 
+    private val screenshotExecutor: java.util.concurrent.ExecutorService =
+        java.util.concurrent.Executors.newSingleThreadExecutor { runnable ->
+            Thread(runnable, "dsh-a11y-screenshot").apply { isDaemon = true }
+        }
+
     private suspend fun gesture(durationMs: Long, build: (Path) -> Unit): Boolean {
         val service = service ?: return false
-        val latch = CountDownLatch(1)
-        var ok = false
         val path = Path().also(build)
         val stroke = GestureDescription.StrokeDescription(path, 0, durationMs.coerceAtLeast(1))
         val description = GestureDescription.Builder().addStroke(stroke).build()
-        val callback = object : AccessibilityService.GestureResultCallback() {
-            override fun onCompleted(gestureDescription: GestureDescription?) {
-                ok = true
-                latch.countDown()
-            }
+        return kotlinx.coroutines.withTimeoutOrNull(5_000) {
+            kotlinx.coroutines.suspendCancellableCoroutine { cont ->
+                val callback = object : AccessibilityService.GestureResultCallback() {
+                    override fun onCompleted(gestureDescription: GestureDescription?) {
+                        if (cont.isActive) cont.resume(true) {}
+                    }
 
-            override fun onCancelled(gestureDescription: GestureDescription?) {
-                latch.countDown()
+                    override fun onCancelled(gestureDescription: GestureDescription?) {
+                        if (cont.isActive) cont.resume(false) {}
+                    }
+                }
+                val dispatched = runCatching { service.dispatchGesture(description, callback, null) }.getOrDefault(false)
+                if (!dispatched && cont.isActive) cont.resume(false) {}
             }
-        }
-        service.dispatchGesture(description, callback, null)
-        latch.await(5, TimeUnit.SECONDS)
-        return ok
+        } ?: false
     }
 
-    /** 截图（API 30+ 的 takeScreenshot；无障碍服务需要 canTakeScreenshot）。 */
+    /** 截图（API 30+ 的 takeScreenshot；转为软件 ARGB_8888 避免硬件位图在 OCR/压缩时崩溃）。 */
     suspend fun screenshot(): Bitmap? {
         if (Build.VERSION.SDK_INT < 30) return null
         val service = service ?: return null
-        val latch = CountDownLatch(1)
-        var bitmap: Bitmap? = null
-        runCatching {
-            service.takeScreenshot(
-                android.view.Display.DEFAULT_DISPLAY,
-                java.util.concurrent.Executors.newSingleThreadExecutor(),
-                object : AccessibilityService.TakeScreenshotCallback {
-                    override fun onSuccess(screenshot: AccessibilityService.ScreenshotResult) {
-                        bitmap = Bitmap.wrapHardwareBuffer(screenshot.hardwareBuffer, screenshot.colorSpace)
-                        screenshot.hardwareBuffer.close()
-                        latch.countDown()
-                    }
+        return screenshotApi30(service)
+    }
 
-                    override fun onFailure(errorCode: Int) {
-                        screenshotPermissionDenied = errorCode == AccessibilityService.ERROR_TAKE_SCREENSHOT_INTERVAL_TIME_SHORT
-                        latch.countDown()
-                    }
-                },
-            )
-        }.onFailure { latch.countDown() }
-        latch.await(5, TimeUnit.SECONDS)
-        return bitmap
+    @androidx.annotation.RequiresApi(30)
+    private suspend fun screenshotApi30(service: AccessibilityService): Bitmap? {
+        return kotlinx.coroutines.withTimeoutOrNull(5_000) {
+            kotlinx.coroutines.suspendCancellableCoroutine<Bitmap?> { cont ->
+                val ok = runCatching {
+                    service.takeScreenshot(
+                        android.view.Display.DEFAULT_DISPLAY,
+                        screenshotExecutor,
+                        object : AccessibilityService.TakeScreenshotCallback {
+                            override fun onSuccess(screenshot: AccessibilityService.ScreenshotResult) {
+                                val soft = try {
+                                    val hw = Bitmap.wrapHardwareBuffer(screenshot.hardwareBuffer, screenshot.colorSpace)
+                                    if (hw != null) {
+                                        val copy = hw.copy(Bitmap.Config.ARGB_8888, false)
+                                        hw.recycle()
+                                        copy
+                                    } else {
+                                        null
+                                    }
+                                } finally {
+                                    runCatching { screenshot.hardwareBuffer.close() }
+                                }
+                                if (cont.isActive) {
+                                    cont.resume(soft) {}
+                                } else {
+                                    runCatching { soft?.recycle() }
+                                }
+                            }
+
+                            override fun onFailure(errorCode: Int) {
+                                screenshotPermissionDenied =
+                                    errorCode == AccessibilityService.ERROR_TAKE_SCREENSHOT_INTERVAL_TIME_SHORT
+                                if (cont.isActive) cont.resume(null) {}
+                            }
+                        },
+                    )
+                }.isSuccess
+                if (!ok && cont.isActive) cont.resume(null) {}
+            }
+        }
     }
 }

@@ -565,6 +565,15 @@ data class PluginRecord(
  */
 class PluginRegistryFile(private val file: File) {
 
+    @Volatile
+    private var cachedMtime: Long = Long.MIN_VALUE
+
+    @Volatile
+    private var cachedLength: Long = Long.MIN_VALUE
+
+    @Volatile
+    private var cachedRecords: List<PluginRecord>? = null
+
     @Synchronized
     fun list(): List<PluginRecord> = load()
 
@@ -611,9 +620,20 @@ class PluginRegistryFile(private val file: File) {
         val existing = records.mapTo(HashSet()) { it.id }
         val added = ArrayList<String>()
         incoming.forEach { record ->
-            if (existing.add(record.id)) {
-                records += record.copy(path = pathFor(record.id))
-                added += record.id
+            val id = record.id.trim()
+            if (id.isEmpty() || id == "." || id == ".." || id.contains('/') || id.contains('\\') || id.contains('\u0000')) {
+                return@forEach
+            }
+            if (existing.add(id)) {
+                // 备份恢复的插件默认停用且仅保留自动授予的安全权限，防止恶意备份静默提权（shell/fs:any/device）。
+                val parsedPerms = PluginPermissions.parseAll(record.permissions)
+                records += record.copy(
+                    id = id,
+                    path = pathFor(id),
+                    enabled = false,
+                    grantedPermissions = PluginPermissions.autoGrants(parsedPerms).toList(),
+                )
+                added += id
             }
         }
         if (added.isNotEmpty()) save(records)
@@ -621,8 +641,23 @@ class PluginRegistryFile(private val file: File) {
     }
 
     private fun load(): List<PluginRecord> {
-        if (!file.isFile) return emptyList()
-        return runCatching { parse(file.readText(Charsets.UTF_8)) }.getOrDefault(emptyList())
+        if (!file.isFile) {
+            cachedRecords = emptyList()
+            cachedMtime = Long.MIN_VALUE
+            cachedLength = Long.MIN_VALUE
+            return emptyList()
+        }
+        val mtime = file.lastModified()
+        val len = file.length()
+        val hit = cachedRecords
+        if (hit != null && mtime == cachedMtime && len == cachedLength) {
+            return hit
+        }
+        val parsed = runCatching { parse(file.readText(Charsets.UTF_8)) }.getOrDefault(emptyList())
+        cachedRecords = parsed
+        cachedMtime = mtime
+        cachedLength = len
+        return parsed
     }
 
     private fun parse(text: String): List<PluginRecord> {
@@ -1174,12 +1209,28 @@ class PluginRegistryFile(private val file: File) {
                 )
             }
             val text = root.toString()
-            val tmp = File(file.parentFile, "${file.name}.tmp")
-            tmp.writeText(text, Charsets.UTF_8)
-            if (!tmp.renameTo(file)) {
-                file.writeText(text, Charsets.UTF_8)
-                tmp.delete()
+            val tmp = File(file.parentFile ?: File("."), "${file.name}.tmp")
+            java.io.FileOutputStream(tmp, false).use { out ->
+                out.write(text.toByteArray(Charsets.UTF_8))
+                out.fd.sync()
             }
+            try {
+                java.nio.file.Files.move(
+                    tmp.toPath(),
+                    file.toPath(),
+                    java.nio.file.StandardCopyOption.ATOMIC_MOVE,
+                    java.nio.file.StandardCopyOption.REPLACE_EXISTING,
+                )
+            } catch (_: Throwable) {
+                java.nio.file.Files.move(
+                    tmp.toPath(),
+                    file.toPath(),
+                    java.nio.file.StandardCopyOption.REPLACE_EXISTING,
+                )
+            }
+            cachedRecords = records.toList()
+            cachedMtime = file.lastModified()
+            cachedLength = file.length()
         }
     }
 

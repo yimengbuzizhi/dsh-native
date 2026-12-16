@@ -867,8 +867,8 @@ class TurnEngine(private val deps: EngineDeps) {
                         ui.setStatus("已拒绝")
                         continue
                     }
-                    // M87-A：pre-execute 改参数（只改这一次执行；会话里已落库的是模型原始调用）。
-                    val prepared = toolMiddleware.preExecute(callView)
+                    // M87-A：pre-execute 改参数（在 IO 线程跑插件中间件，避免阻塞主线程）。
+                    val prepared = withContext(Dispatchers.IO) { toolMiddleware.preExecute(callView) }
                     if (prepared.rewritten) {
                         deps.log(
                             "tool-pre-execute: ${call.name} rewritten by " +
@@ -878,8 +878,8 @@ class TurnEngine(private val deps: EngineDeps) {
                     // M84-C2：工具执行前后的观察钩子（审批通过、真正执行才触发；拒绝路径不触发）。
                     hookToolStart(call)
                     val rawResult = deps.registry.execute(prepared.value.name, prepared.value.args, deps.toolContext)
-                    // M87-A：post-execute 改结果（工具卡/模型看到的都是改写后的值；原始哈希进诊断）。
-                    val executed = toolMiddleware.postExecute(prepared.value, rawResult)
+                    // M87-A：post-execute 改结果（切 IO 线程，避免插件超时卡主线程）。
+                    val executed = withContext(Dispatchers.IO) { toolMiddleware.postExecute(prepared.value, rawResult) }
                     val result = executed.value
                     if (executed.rewritten) {
                         deps.log(
@@ -987,12 +987,15 @@ class TurnEngine(private val deps: EngineDeps) {
                         )
                     }
                 }
-                // 工具执行被打断（用户停止 / 切会话 / 关页面）：给已落库但没写结果的调用补一条
-                // error tool_result。NonCancellable 里写，否则 withContext 会立刻再抛取消。
-                // 已落过结果的不重复写（取消恰好发生在 appendToolResult 内部时靠 hasToolResult 去重）。
-                pendingToolCalls.toList().forEach { call ->
-                    if (runCatching { session.hasToolResult(call.id) }.getOrDefault(false)) return@forEach
-                    runCatching { session.appendToolResult(call.id, INTERRUPTED_TOOL_RESULT, true) }
+                // 工具执行被打断（用户停止 / 切会话 / 关页面）：在 IO 线程以 trusted 补写
+                // error tool_result，绕过插件写入钩子防止留下孤立 tool_use 导致后续 HTTP 400。
+                if (!session.readOnly) {
+                    withContext(Dispatchers.IO) {
+                        pendingToolCalls.toList().forEach { call ->
+                            if (runCatching { session.hasToolResult(call.id) }.getOrDefault(false)) return@forEach
+                            runCatching { session.appendToolResultTrusted(call.id, INTERRUPTED_TOOL_RESULT, true) }
+                        }
+                    }
                 }
                 pendingToolCalls.clear()
                 // M84-C2：停止钩子（先于 endStep/endTurn，观察者能看到收口前的 step 坐标）。
@@ -1005,14 +1008,18 @@ class TurnEngine(private val deps: EngineDeps) {
                         step = stepNumber,
                     ),
                 )
-                withContext(Dispatchers.IO) {
-                    // 一轮必须收口：即使一个字都没流出来，step/turn 也要有 end（v4 事件平衡）
-                    if (stepOpen) {
-                        hookStepEnd(turnNumber, stepNumber)
-                        session.endStep()
-                        stepOpen = false
+                if (!session.readOnly) {
+                    withContext(Dispatchers.IO) {
+                        // 一轮必须收口：即使一个字都没流出来，step/turn 也要有 end（v4 事件平衡）
+                        if (stepOpen) {
+                            hookStepEnd(turnNumber, stepNumber)
+                            runCatching { session.endStep() }
+                            stepOpen = false
+                        }
+                        runCatching { session.endTurn("aborted") }
                     }
-                    session.endTurn("aborted")
+                } else {
+                    stepOpen = false
                 }
                 // 用户 stop 正在跑的 goal 轮 → 下一 idle 点 pause（上游语义）；
                 // 切会话/关页面这类无关取消只 disarm，持久阶段不变。
@@ -1027,20 +1034,70 @@ class TurnEngine(private val deps: EngineDeps) {
             // Outbox persistence failures must stay visible and leave a balanced session.
             withContext(NonCancellable) {
                 ui.setError(e.message)
-                if (stepOpen) {
-                    hookStepEnd(turnNumber, stepNumber)
-                    withContext(Dispatchers.IO) { session.endStep() }
+                if (!session.readOnly) {
+                    withContext(Dispatchers.IO) {
+                        pendingToolCalls.toList().forEach { call ->
+                            if (runCatching { session.hasToolResult(call.id) }.getOrDefault(false)) return@forEach
+                            runCatching { session.appendToolResultTrusted(call.id, INTERRUPTED_TOOL_RESULT, true) }
+                        }
+                        pendingToolCalls.clear()
+                        if (stepOpen) {
+                            hookStepEnd(turnNumber, stepNumber)
+                            runCatching { session.endStep() }
+                            stepOpen = false
+                        }
+                        runCatching { session.endTurn("error") }
+                    }
+                } else {
+                    pendingToolCalls.clear()
                     stepOpen = false
                 }
-                withContext(Dispatchers.IO) { session.endTurn("error") }
-                GoalRoundDriver(deps.goals(session)).disarm()
+                runCatching { GoalRoundDriver(deps.goals(session)).disarm() }
             }
             throw e
         } catch (e: SessionAppendVetoed) {
             // M87-E：插件拒绝写入（before-append / 插件记录 veto）。这条事件没落盘，
-            // 但回合必须收口（step/turn 平衡），UI 显示结构化原因。
+            // 但回合必须收口（补齐 pending tool_result 与 step/turn 平衡），UI 显示结构化原因。
+            if (!session.readOnly && pendingToolCalls.isNotEmpty()) {
+                withContext(NonCancellable + Dispatchers.IO) {
+                    pendingToolCalls.toList().forEach { call ->
+                        if (runCatching { session.hasToolResult(call.id) }.getOrDefault(false)) return@forEach
+                        runCatching { session.appendToolResultTrusted(call.id, INTERRUPTED_TOOL_RESULT, true) }
+                    }
+                }
+            }
+            pendingToolCalls.clear()
             closeVetoedTurn(ui, session, e, turnNumber, if (stepOpen) stepNumber else 0)
             stepOpen = false
+            throw e
+        } catch (e: Exception) {
+            // 兜底：任何未预期异常也必须补全 pending tool_result 并收口 step/turn，防止损坏 v4 会话结构。
+            withContext(NonCancellable) {
+                if (liveAssistantIndex in 0 until ui.messages().size) {
+                    val cur = ui.messages()[liveAssistantIndex]
+                    if (cur.streaming) ui.updateMessage(liveAssistantIndex, cur.copy(streaming = false))
+                }
+                if (!session.readOnly) {
+                    withContext(Dispatchers.IO) {
+                        pendingToolCalls.toList().forEach { call ->
+                            if (runCatching { session.hasToolResult(call.id) }.getOrDefault(false)) return@forEach
+                            runCatching { session.appendToolResultTrusted(call.id, INTERRUPTED_TOOL_RESULT, true) }
+                        }
+                        pendingToolCalls.clear()
+                        if (stepOpen) {
+                            hookStepEnd(turnNumber, stepNumber)
+                            runCatching { session.endStep() }
+                            stepOpen = false
+                        }
+                        runCatching { session.endTurn("error") }
+                    }
+                } else {
+                    pendingToolCalls.clear()
+                    stepOpen = false
+                }
+                runCatching { GoalRoundDriver(deps.goals(session)).disarm() }
+                ui.setError(e.message ?: e.javaClass.simpleName)
+            }
             throw e
         } finally {
             // A provider may throw rather than emit Failed; still close this attempt's usage lifecycle.
@@ -1048,9 +1105,11 @@ class TurnEngine(private val deps: EngineDeps) {
             activeRequestNo = null
             ui.setGoal(runCatching { deps.sessions.current()?.let { deps.goals(it).current() } }.getOrNull())
             deps.onTurnFinished()
-            if (!input.wake && input.goalRound == null && session.events.none { it.type == "session/title" }) {
-                withContext(Dispatchers.IO) {
-                    session.appendTitle(SessionTitle.from(input.text), listOfNotNull(userSeq))
+            if (!session.readOnly && !input.wake && input.goalRound == null && session.events.none { it.type == "session/title" }) {
+                withContext(NonCancellable + Dispatchers.IO) {
+                    runCatching {
+                        session.appendTitle(SessionTitle.from(input.text), listOfNotNull(userSeq))
+                    }
                 }
             }
         }
@@ -1138,12 +1197,14 @@ class TurnEngine(private val deps: EngineDeps) {
             val message = e.message ?: "插件拒绝写入会话"
             ui.setError(message)
             hookError(EngineFailure(message, "PLUGIN_APPEND_VETOED", null))
-            if (step > 0) {
-                hookStepEnd(turn, step)
-                withContext(Dispatchers.IO) { session.endStep() }
+            if (!session.readOnly) {
+                if (step > 0) {
+                    hookStepEnd(turn, step)
+                    withContext(Dispatchers.IO) { runCatching { session.endStep() } }
+                }
+                if (turn > 0) withContext(Dispatchers.IO) { runCatching { session.endTurn("error") } }
             }
-            if (turn > 0) withContext(Dispatchers.IO) { session.endTurn("error") }
-            GoalRoundDriver(deps.goals(session)).disarm()
+            runCatching { GoalRoundDriver(deps.goals(session)).disarm() }
         }
     }
 

@@ -37,6 +37,8 @@ import androidx.compose.foundation.gestures.detectDragGestures
 import androidx.compose.ui.geometry.Rect
 
 // 辅助函数：判断两个矩形是否相交
+private val CROSS_FOLDER_DASH_EFFECT: PathEffect = PathEffect.dashPathEffect(floatArrayOf(12f, 12f), 0f)
+
 private fun Rect.intersects(other: Rect): Boolean {
     return left < other.right && right > other.left && top < other.bottom && bottom > other.top
 }
@@ -841,22 +843,6 @@ fun GraphVisualizer(
         }
 
         val handleTap: (Offset) -> Unit = tap@{ tapOffset ->
-            Log.d("GraphVisualizer", "tap at $tapOffset scale=$scale offset=$offset nodes=${graph.nodes.size}")
-            graph.nodes.forEach { n ->
-                nodePositions[n.id]?.let { p ->
-                    val vp = p * scale + offset
-                    val rect = resolveNodeScreenRect(
-                        node = n,
-                        center = vp,
-                        viewScale = scale,
-                        textMeasurer = textMeasurer,
-                        nodeLayoutCache = nodeLayoutCache,
-                        nodePalette = nodePalette,
-                        extraPadding = NODE_HIT_PADDING_PX
-                    )
-                    Log.d("GraphVisualizer", "node ${n.label} pos=$p view=$vp rect=$rect")
-                }
-            }
             val clickedNode = graph.nodes.findLast { node ->
                 nodePositions[node.id]?.let { pos ->
                     val viewPos = pos * scale + offset
@@ -1044,7 +1030,7 @@ fun GraphVisualizer(
                             start = start,
                             end = end,
                             strokeWidth = strokeWidth,
-                            pathEffect = PathEffect.dashPathEffect(floatArrayOf(12f, 12f), 0f)
+                            pathEffect = CROSS_FOLDER_DASH_EFFECT
                         )
                     } else {
                         drawLine(

@@ -77,6 +77,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
@@ -279,7 +280,9 @@ fun PluginsScreen(
             verticalAlignment = Alignment.CenterVertically,
         ) {
             Box(
-                Modifier.size(40.dp).clip(CircleShape).clickable { if (onBack != null) onBack() else onOpenDrawer() },
+                Modifier.size(48.dp).clip(CircleShape).clickable(role = Role.Button) {
+                    if (onBack != null) onBack() else onOpenDrawer()
+                },
                 contentAlignment = Alignment.Center,
             ) {
                 if (onBack != null) {
@@ -744,7 +747,8 @@ private fun ImportCard(busy: Boolean, limits: String, onPick: () -> Unit) {
                 )
                 Spacer(Modifier.height(3.dp))
                 Text(
-                    if (busy) "读取清单、识别归属、检查是否已装" else "选择 .zip：先识别「原生 / Node」，确认后再装",
+                    if (busy) "读取清单、评估原生适配兼容性、检查是否已装"
+                    else "支持 DSH 桌面插件 .zip（内置 zod / @deepseek-ai/* / Cordis 适配层）、Operit 与声明式包",
                     style = MaterialTheme.typography.bodySmall,
                     color = c.sub,
                 )
@@ -877,7 +881,16 @@ private fun NodeHostSection(
                 }
                 if (status.failed) {
                     Spacer(Modifier.height(6.dp))
-                    Text("先看日志尾巴再重试；错误不会被吞。", color = c.faint, style = MaterialTheme.typography.labelSmall)
+                    val missingRuntime = status.detail.contains("runtime.zip") || status.detail.contains("没带 Node")
+                    Text(
+                        if (missingRuntime) {
+                            "当前安装包未内置 Node 运行时；导入 DSH 插件时可直接选「原生（含 DSH 适配层）」运行。"
+                        } else {
+                            "先看日志尾巴再重试；若 DSH 插件在 Node 侧变空壳，可重新导入并改选「原生 QuickJS 适配层」。"
+                        },
+                        color = if (missingRuntime) c.brand else c.faint,
+                        style = MaterialTheme.typography.labelSmall,
+                    )
                 }
             }
         }
@@ -1038,15 +1051,20 @@ private fun NodePluginCard(
                     overflow = TextOverflow.Ellipsis,
                     modifier = Modifier.weight(1f),
                 )
-                Text(
-                    when {
-                        !loaded -> "未加载"
-                        plugin.ok -> "已加载"
-                        else -> "加载失败"
-                    },
-                    color = if (plugin.ok) c.sub else c.danger,
-                    style = MaterialTheme.typography.labelSmall,
-                )
+                val isNodeEmptyShell = loaded && plugin.ok && plugin.tools.isEmpty() && !plugin.hasClient
+                if (isNodeEmptyShell) {
+                    MiniChip("空壳警告", color = c.warn)
+                } else {
+                    Text(
+                        when {
+                            !loaded -> "未加载"
+                            plugin.ok -> "已加载"
+                            else -> "加载失败"
+                        },
+                        color = if (plugin.ok) c.sub else c.danger,
+                        style = MaterialTheme.typography.labelSmall,
+                    )
+                }
             }
             if (plugin.id.isNotBlank() || plugin.version.isNotBlank()) {
                 Text(
@@ -1072,8 +1090,8 @@ private fun NodePluginCard(
                 )
                 plugin.ok -> Text(
                     if (plugin.hasClient) "含 Web Client 界面（可直接点击下方「打开界面」）"
-                    else "没有注册工具（可能只注册提示词段/供应商/命令，或等待未提供的 Cordis 服务）",
-                    color = c.faint,
+                    else "空壳：Node 宿主仅实现了数据面工具子集，未注册出工具。建议重新导入并改选「原生 QuickJS 适配层」以完整接入提示词/命令/投影。",
+                    color = if (plugin.hasClient) c.faint else c.warn,
                     style = MaterialTheme.typography.labelSmall,
                 )
             }
@@ -1189,7 +1207,12 @@ private fun PluginImportDialog(
     onCancel: () -> Unit,
 ) {
     val c = DshTheme2.colors
-    var chosen by remember(draft.id, draft.ownership) { mutableStateOf(draft.ownership) }
+    val recommendNativeForDsh = draft.ownership == PluginOwnership.NODE &&
+        (!draft.nodeRuntimeAvailable || draft.canTryNative)
+    val initialOwnership = if (recommendNativeForDsh) PluginOwnership.NATIVE else draft.ownership
+    var chosen by remember(draft.id, draft.ownership, draft.nodeRuntimeAvailable, draft.canTryNative) {
+        mutableStateOf(initialOwnership)
+    }
     val migrating = (chosen == PluginOwnership.NATIVE && draft.nodeInstalled) ||
         (chosen == PluginOwnership.NODE && draft.nativeInstalled)
     val sameSide = (chosen == PluginOwnership.NATIVE && draft.nativeInstalled) ||
@@ -1209,17 +1232,36 @@ private fun PluginImportDialog(
                 if (draft.description.isNotBlank()) {
                     Text(draft.description, color = c.sub, style = MaterialTheme.typography.bodySmall, maxLines = 4, overflow = TextOverflow.Ellipsis)
                 }
+                if (recommendNativeForDsh) {
+                    Spacer(Modifier.height(10.dp))
+                    Surface(
+                        shape = RoundedCornerShape(12.dp),
+                        color = c.brandSoft,
+                        border = BorderStroke(1.dp, c.brand.copy(alpha = 0.25f)),
+                    ) {
+                        Text(
+                            if (!draft.nodeRuntimeAvailable) {
+                                "已为你优先选择「原生 QuickJS 适配层」：当前包未内置 Node 运行时，原生层已内置 zod / @deepseek-ai/* / Cordis / node:crypto 等兼容垫片，可直接接入工具、提示词、命令与会话投影。"
+                            } else {
+                                "已为你优先选择「原生 QuickJS 适配层」：此 DSH 插件仅依赖已适配的 SDK，原生运行可完整接入提示词、命令、事件与投影，避免 Node 宿主只跑数据面导致的空壳。"
+                            },
+                            color = c.text,
+                            style = MaterialTheme.typography.labelSmall,
+                            modifier = Modifier.padding(10.dp),
+                        )
+                    }
+                }
                 Spacer(Modifier.height(12.dp))
-                Text("归属（可改）", color = c.sub, style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.Medium)
+                Text("运行引擎（可切换）", color = c.sub, style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.Medium)
                 DialogOwnershipRow(
-                    label = "原生",
-                    detail = "鲸歌原生插件：QuickJS 里 apply(ctx)，工具直接进原生工具表。",
+                    label = if (recommendNativeForDsh || draft.ownership == PluginOwnership.NATIVE) "原生（推荐 · DSH 适配层）" else "原生（QuickJS 适配层）",
+                    detail = "在原生 QuickJS 里运行并模拟 DSH/Cordis/Zod API；支持工具、提示词段、命令、会话投影、插槽与事件钩子。",
                     selected = chosen == PluginOwnership.NATIVE,
                     onClick = { if (!busy) chosen = PluginOwnership.NATIVE },
                 )
                 DialogOwnershipRow(
-                    label = "Node",
-                    detail = "DSH/Node 插件：交给 Node 宿主加载（node_ 工具）；带 web client 的界面由容器跑。",
+                    label = if (draft.nodeRuntimeAvailable) "Node 宿主" else "Node 宿主（当前包未内置运行时）",
+                    detail = "交给 Node 子进程加载（仅覆盖 node_ 工具与 Web Client；依赖完整桌面 DSH API 的包容易变空壳）。",
                     selected = chosen == PluginOwnership.NODE,
                     onClick = { if (!busy) chosen = PluginOwnership.NODE },
                 )
@@ -1357,6 +1399,40 @@ private fun EmptyCard() {
     }
 }
 
+private fun PluginRecord.hasAnyEffectiveContribution(): Boolean =
+    tools.isNotEmpty() ||
+        commands.isNotEmpty() ||
+        promptSections.isNotEmpty() ||
+        contexts.isNotEmpty() ||
+        llmProviders.isNotEmpty() ||
+        routes.isNotEmpty() ||
+        projections.isNotEmpty() ||
+        shells.isNotEmpty() ||
+        loadings.isNotEmpty() ||
+        agents.isNotEmpty() ||
+        storages.isNotEmpty() ||
+        prompts.isNotEmpty() ||
+        capabilities.isNotEmpty() ||
+        toolMiddleware ||
+        llmMiddleware ||
+        storageHooks ||
+        slots.isNotEmpty() ||
+        provides.isNotEmpty() ||
+        subscriptions.isNotEmpty() ||
+        clientUi ||
+        contributions.any { it.kind.id != "script" }
+
+private fun PluginRecord.capabilitySummaryParts(): List<String> = buildList {
+    if (tools.isNotEmpty()) add("${tools.size} 工具")
+    if (promptSections.isNotEmpty() || contexts.isNotEmpty()) add("${promptSections.size + contexts.size} 提示词")
+    if (commands.isNotEmpty()) add("${commands.size} 命令")
+    if (projections.isNotEmpty()) add("${projections.size} 投影")
+    if (llmProviders.isNotEmpty()) add("${llmProviders.size} 模型")
+    if (slots.isNotEmpty()) add("${slots.size} 插槽")
+    if (clientUi || routes.isNotEmpty()) add("界面")
+    if (toolMiddleware || llmMiddleware || storageHooks) add("中间件")
+}
+
 @Composable
 private fun PluginCard(
     record: PluginRecord,
@@ -1366,10 +1442,17 @@ private fun PluginCard(
     active: Boolean = false,
 ) {
     val c = DshTheme2.colors
+    val emptyShell = record.error == null && !record.hasAnyEffectiveContribution()
+    val partialCompat = record.error == null && record.unsupported.isNotEmpty()
+    val borderColor = when {
+        record.error != null -> c.danger.copy(alpha = 0.45f)
+        emptyShell || partialCompat -> c.warn.copy(alpha = 0.45f)
+        else -> c.line2
+    }
     Surface(
         modifier = Modifier.fillMaxWidth().clickable { onOpen() },
         shape = RoundedCornerShape(16.dp), color = c.panel,
-        border = BorderStroke(1.dp, if (record.error != null) c.danger.copy(alpha = 0.45f) else c.line2),
+        border = BorderStroke(1.dp, borderColor),
     ) {
         Row(Modifier.padding(horizontal = 14.dp, vertical = 12.dp), verticalAlignment = Alignment.CenterVertically) {
             Box(Modifier.size(36.dp).clip(RoundedCornerShape(11.dp)).background(c.brandSoft), contentAlignment = Alignment.Center) {
@@ -1377,17 +1460,49 @@ private fun PluginCard(
             }
             Spacer(Modifier.width(12.dp))
             Column(Modifier.weight(1f)) {
-                Text(record.name, style = MaterialTheme.typography.bodyLarge, fontWeight = FontWeight.Medium,
-                    color = c.text, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                Text("${PluginOwnership.label(record.ownership)} · ${if (record.id in OBSOLETE_PLUGIN_IDS) "内置" else "导入"} · ${if (record.enabled) "已启用" else "已停用"}${if (active) " · 使用中" else ""}" +
-                    if (injectedTools.isNotEmpty()) " · ${injectedTools.size} 个工具已接入" else "",
-                    style = MaterialTheme.typography.labelSmall, color = if (active) c.brand else c.faint)
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Text(
+                        record.name,
+                        style = MaterialTheme.typography.bodyLarge,
+                        fontWeight = FontWeight.Medium,
+                        color = c.text,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f, fill = false),
+                    )
+                    when {
+                        record.error != null -> MiniChip("运行失败", color = c.danger)
+                        record.missingServices.isNotEmpty() -> MiniChip("缺服务", color = c.danger)
+                        emptyShell -> MiniChip("空壳", color = c.warn)
+                        partialCompat -> MiniChip("部分兼容", color = c.warn)
+                    }
+                }
+                val capsSummary = record.capabilitySummaryParts().take(3).joinToString(" · ")
+                Text(
+                    buildString {
+                        append(PluginOwnership.label(record.ownership))
+                        append(" · ")
+                        append(if (record.enabled) "已启用" else "已停用")
+                        if (active) append(" · 使用中")
+                        if (injectedTools.isNotEmpty()) append(" · ${injectedTools.size} 工具已接入")
+                        else if (capsSummary.isNotEmpty()) append(" · $capsSummary")
+                    },
+                    style = MaterialTheme.typography.labelSmall,
+                    color = if (active) c.brand else c.faint,
+                )
                 if (record.description.isNotBlank()) Text(record.description,
                     style = MaterialTheme.typography.labelSmall, color = c.faint,
                     maxLines = 2, overflow = TextOverflow.Ellipsis)
-                val issue = record.error ?: record.missingServices.takeIf { it.isNotEmpty() }?.let { "缺少服务：${it.joinToString("、")}" }
-                if (issue != null) Text(issue, style = MaterialTheme.typography.labelSmall, color = c.danger,
-                    maxLines = 1, overflow = TextOverflow.Ellipsis)
+                val issue = record.error
+                    ?: record.missingServices.takeIf { it.isNotEmpty() }?.let { "缺少服务：${it.joinToString("、")}" }
+                    ?: if (emptyShell) "未注册任何工具/提示词/命令/投影，点开查看原因或点「重新加载」用新版适配层重试" else null
+                if (issue != null) Text(
+                    issue,
+                    style = MaterialTheme.typography.labelSmall,
+                    color = if (record.error != null || record.missingServices.isNotEmpty()) c.danger else c.warn,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis,
+                )
             }
             Spacer(Modifier.width(6.dp))
             Switch(checked = record.enabled, onCheckedChange = onToggle,
@@ -1762,9 +1877,32 @@ fun PluginDetailDialog(
                             )
                         }
                     }
-                    if (record.tools.isEmpty() && error == null) {
+                    if (error == null && !record.hasAnyEffectiveContribution()) {
+                        Surface(
+                            shape = RoundedCornerShape(12.dp),
+                            color = c.warnSoft,
+                            border = BorderStroke(1.dp, c.warn.copy(alpha = 0.35f)),
+                        ) {
+                            Column(Modifier.fillMaxWidth().padding(12.dp)) {
+                                Text(
+                                    "空壳诊断：未注册任何有效能力",
+                                    style = MaterialTheme.typography.labelMedium,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = c.warn,
+                                )
+                                Spacer(Modifier.height(4.dp))
+                                Text(
+                                    "该插件在试运行后没有注册工具、提示词段、命令、投影、插槽或界面。常见原因：\n" +
+                                        "1. 导入于旧版适配层之前 —— 点下方「重新加载」可用新版 DSH/Zod/Cordis 适配层重新解析；\n" +
+                                        "2. 依赖未安装的外部 Cordis 服务或桌面端专属 API（Electron/Playwright 等）。",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = c.text,
+                                )
+                            }
+                        }
+                    } else if (record.tools.isEmpty() && error == null) {
                         Text(
-                            "没有注册工具：这个包可能只提供 hook / UI 扩展（试运行只验证能不能跑）。",
+                            "未注册工具，但已注册其它能力（${record.capabilitySummaryParts().joinToString(" · ").ifBlank { "事件/服务" }}）。",
                             style = MaterialTheme.typography.bodySmall,
                             color = c.sub,
                         )

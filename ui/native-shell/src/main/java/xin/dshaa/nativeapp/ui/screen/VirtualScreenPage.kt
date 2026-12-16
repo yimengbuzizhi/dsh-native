@@ -43,6 +43,7 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.input.pointer.pointerInput
@@ -241,8 +242,10 @@ fun VirtualScreenPage(onBack: () -> Unit) {
 
     fun shot() {
         scope.launch {
-            val bytes = runCatching { controller.requestScreenshot() }.getOrNull()
-            val bitmap = bytes?.let { BitmapFactory.decodeByteArray(it, 0, it.size) }
+            val bitmap = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                val bytes = runCatching { controller.requestScreenshot() }.getOrNull()
+                bytes?.let { BitmapFactory.decodeByteArray(it, 0, it.size) }
+            }
             if (bitmap == null) {
                 Toast.makeText(context, "截图失败", Toast.LENGTH_SHORT).show()
             } else {
@@ -253,10 +256,16 @@ fun VirtualScreenPage(onBack: () -> Unit) {
 
     Column(Modifier.fillMaxSize().background(Color(0xFF0B0F14))) {
         Row(
-            Modifier.fillMaxWidth().statusBarsPadding().padding(horizontal = 8.dp, vertical = 6.dp),
+            Modifier.fillMaxWidth().statusBarsPadding().padding(horizontal = 6.dp, vertical = 4.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            Box(Modifier.size(40.dp).pointerInput(Unit) { detectTapGestures { onBack() } }, contentAlignment = Alignment.Center) {
+            Box(
+                Modifier
+                    .size(48.dp)
+                    .clip(androidx.compose.foundation.shape.CircleShape)
+                    .clickable(role = androidx.compose.ui.semantics.Role.Button) { onBack() },
+                contentAlignment = Alignment.Center,
+            ) {
                 Icon(Icons.Rounded.ArrowBack, "返回", tint = Color.White, modifier = Modifier.size(22.dp))
             }
             Column(Modifier.weight(1f)) {
@@ -549,7 +558,13 @@ private fun DisplaySpecDialog(
 
 @Composable
 private fun IconButtonBox(icon: androidx.compose.ui.graphics.vector.ImageVector, onClick: () -> Unit) {
-    Box(Modifier.size(38.dp).pointerInput(Unit) { detectTapGestures { onClick() } }, contentAlignment = Alignment.Center) {
+    Box(
+        Modifier
+            .size(44.dp)
+            .clip(androidx.compose.foundation.shape.CircleShape)
+            .clickable(role = androidx.compose.ui.semantics.Role.Button, onClick = onClick),
+        contentAlignment = Alignment.Center,
+    ) {
         Icon(icon, null, tint = Color.White.copy(alpha = 0.85f), modifier = Modifier.size(20.dp))
     }
 }
@@ -559,8 +574,9 @@ private fun PrimaryButton(text: String, accent: Color = Color(0xFF2F6FE0), onCli
     Surface(color = accent, shape = RoundedCornerShape(10.dp)) {
         Box(
             Modifier
-                .pointerInput(Unit) { detectTapGestures { onClick() } }
-                .padding(horizontal = 18.dp, vertical = 9.dp),
+                .clip(RoundedCornerShape(10.dp))
+                .clickable(role = androidx.compose.ui.semantics.Role.Button, onClick = onClick)
+                .padding(horizontal = 18.dp, vertical = 10.dp),
         ) {
             Text(text, color = Color.White, style = MaterialTheme.typography.labelLarge)
         }

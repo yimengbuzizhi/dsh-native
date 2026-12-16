@@ -27,13 +27,38 @@ android {
     compileOptions {
         sourceCompatibility = JavaVersion.VERSION_17
         targetCompatibility = JavaVersion.VERSION_17
-        // java.time（提醒的时区/夏令时计算）在 minSdk 24 上要靠 desugar 补
         isCoreLibraryDesugaringEnabled = true
+    }
+
+    val releaseStorePath = (project.findProperty("DSH_RELEASE_STORE_FILE") as String?)
+        ?: System.getenv("DSH_RELEASE_STORE_FILE")
+    val releaseStoreFile = releaseStorePath?.takeIf { it.isNotBlank() }?.let { file(it) }?.takeIf { it.isFile }
+
+    signingConfigs {
+        if (releaseStoreFile != null) {
+            create("release") {
+                storeFile = releaseStoreFile
+                storePassword = (project.findProperty("DSH_RELEASE_STORE_PASSWORD") as String?)
+                    ?: System.getenv("DSH_RELEASE_STORE_PASSWORD").orEmpty()
+                keyAlias = (project.findProperty("DSH_RELEASE_KEY_ALIAS") as String?)
+                    ?: System.getenv("DSH_RELEASE_KEY_ALIAS").orEmpty()
+                keyPassword = (project.findProperty("DSH_RELEASE_KEY_PASSWORD") as String?)
+                    ?: System.getenv("DSH_RELEASE_KEY_PASSWORD").orEmpty()
+            }
+        }
     }
 
     buildTypes {
         release {
-            isMinifyEnabled = false
+            isMinifyEnabled = true
+            isShrinkResources = true
+            proguardFiles(
+                getDefaultProguardFile("proguard-android-optimize.txt"),
+                "proguard-rules.pro",
+            )
+            if (releaseStoreFile != null) {
+                signingConfig = signingConfigs.getByName("release")
+            }
         }
     }
 
@@ -103,9 +128,9 @@ dependencies {
     implementation("androidx.lifecycle:lifecycle-process:2.8.6")
     // 悬浮窗里的 ComposeView 需要 ViewTreeSavedStateRegistryOwner（不然 Composed into the View... 崩溃）
     implementation("androidx.savedstate:savedstate-ktx:1.2.1")
-    // 屏幕圈选 OCR（Operit 用 ML Kit 中文+拉丁双识别，docs/76 §十 O9）
-    implementation("com.google.mlkit:text-recognition:16.0.0")
-    implementation("com.google.mlkit:text-recognition-chinese:16.0.0")
+    // 屏幕圈选 OCR（Operit 用 ML Kit 中文+拉丁双识别，docs/76 §十 O9；16.0.1 支持 16 KB 页对齐）
+    implementation("com.google.mlkit:text-recognition:16.0.1")
+    implementation("com.google.mlkit:text-recognition-chinese:16.0.1")
     implementation("org.jetbrains.kotlinx:kotlinx-coroutines-android:1.9.0")
     implementation("org.jetbrains.kotlinx:kotlinx-serialization-json:1.7.3")
 
@@ -155,7 +180,6 @@ dependencies {
     // 必须用 ShizukuBinderWrapper 包 binder 后调 service.newProcess（虚拟屏/终端靠这条链路）。
     implementation("dev.rikka.shizuku:aidl:13.1.5")
 
-    // java.time 的 desugar 运行时（minSdk 24）
     coreLibraryDesugaring("com.android.tools:desugar_jdk_libs:2.0.4")
 
     debugImplementation("androidx.compose.ui:ui-tooling")

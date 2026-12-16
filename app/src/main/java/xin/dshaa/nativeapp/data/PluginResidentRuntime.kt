@@ -206,10 +206,17 @@ class PluginResidentRuntime(
     /** 正在起 runtime 的插件（避免 sync 在启动完成前重复启动）。 */
     private val starting = ConcurrentHashMap.newKeySet<String>()
 
+    /** 每个插件的代次计数：stop()/close() 时自增，防止慢启动的旧 start() 竞态覆盖新实例或写回已停用插件。 */
+    private val generations = ConcurrentHashMap<String, java.util.concurrent.atomic.AtomicLong>()
+    private val lifecycleLock = Any()
+    @Volatile
+    private var closed = false
+
     /** M84-M：stream 调用序号（callId 用，保证并发/重入时 `emit` 不会串到别的一次请求）。 */
     private val streamCallSeq = java.util.concurrent.atomic.AtomicLong()
 
     /** 最近一次投影错误（插件/验收排查用）。 */
+    private val errorLock = Any()
     private val recentErrors = ArrayDeque<String>()
 
     /** 当前常驻的插件数（同步状态，UI/dump 用）。 */
@@ -275,7 +282,9 @@ class PluginResidentRuntime(
         for ((id, residency) in residencies.entries.toList()) {
             val next = wanted.firstOrNull { it.id == id }
             if (next == null || next.path != residency.record.path || next.version != residency.record.version ||
-                next.installedAt != residency.record.installedAt
+                next.installedAt != residency.record.installedAt ||
+                next.grantedPermissions != residency.record.grantedPermissions ||
+                next.config != residency.record.config
             ) {
                 stop(id)
             }
@@ -648,7 +657,8 @@ class PluginResidentRuntime(
                     },
                 ),
             )
-            put("errors", JsonArray(recentErrors.toList().map { kotlinx.serialization.json.JsonPrimitive(it) }))
+            val errorsSnapshot = synchronized(errorLock) { recentErrors.toList() }
+            put("errors", JsonArray(errorsSnapshot.map { kotlinx.serialization.json.JsonPrimitive(it) }))
             // M84-N：checkpoint 状态（验收「重启只重投新事件」时看 mem/size 与当前会话的 lastSeq）。
             val store = checkpoints
             put(
@@ -690,14 +700,51 @@ class PluginResidentRuntime(
         }
     }
 
-    /** 关闭全部常驻运行时（进程退出/测试）。 */
+    /**
+     * 关闭全部常驻运行时（ViewModel 销毁 / 进程退出 / 测试）。
+     * 注意：ViewModel.onCleared() 触发时 viewModelScope 已被取消，因此这里必须在独立后台线程释放
+     * QuickJS 原生运行时与 executor，并对全部 starting 插件 bump 代次防止晚到启动写回。
+     */
     fun close() {
-        for (id in residencies.keys.toList()) stop(id)
+        val toClose = synchronized(lifecycleLock) {
+            closed = true
+            val allIds = (residencies.keys + starting).toSet()
+            allIds.forEach { id ->
+                generations.computeIfAbsent(id) { java.util.concurrent.atomic.AtomicLong(0) }.incrementAndGet()
+            }
+            starting.clear()
+            val snapshot = residencies.values.toList()
+            residencies.clear()
+            snapshot
+        }
+        if (toClose.isEmpty()) return
+        toClose.forEach { residency ->
+            residency.job?.cancel()
+            residency.channel.close()
+            residency.streamSinks.clear()
+        }
+        Thread({
+            toClose.forEach { residency ->
+                runCatching { residency.session.close() }
+                runCatching { residency.hostExecutor.shutdownNow() }
+            }
+        }, "dsh-resident-close").apply { isDaemon = true }.start()
     }
 
     // ---- 内部 ----
 
     private fun start(record: PluginRecord, workspace: File, services: Map<String, String>) {
+        // 在同步段采样代次号，避免 stop() 发生在协程启动前却被晚到的采样漏掉。
+        val genCounter: java.util.concurrent.atomic.AtomicLong
+        val startGen: Long
+        synchronized(lifecycleLock) {
+            if (closed) {
+                starting.remove(record.id)
+                return
+            }
+            genCounter = generations.computeIfAbsent(record.id) { java.util.concurrent.atomic.AtomicLong(0) }
+            startGen = genCounter.get()
+        }
         scope.launch(Dispatchers.IO) {
             val pluginDir = File(record.path)
             val entry = File(pluginDir, record.main)
@@ -738,10 +785,19 @@ class PluginResidentRuntime(
                 pluginDir = pluginDir,
                 dataDir = dataDir,
             )
-            val serviceHost = PluginServiceHost(initial = services)
-            val hostExecutor = Executors.newCachedThreadPool { runnable ->
-                Thread(runnable, "plugin-resident-host-${record.id}").apply { isDaemon = true }
+            if (closed || genCounter.get() != startGen) {
+                starting.remove(record.id)
+                return@launch
             }
+            val serviceHost = PluginServiceHost(initial = services)
+            val hostExecutor = java.util.concurrent.ThreadPoolExecutor(
+                2,
+                8,
+                60L,
+                java.util.concurrent.TimeUnit.SECONDS,
+                java.util.concurrent.LinkedBlockingQueue(256),
+                { runnable -> Thread(runnable, "plugin-resident-host-${record.id}").apply { isDaemon = true } },
+            ).apply { allowCoreThreadTimeOut(true) }
             val jsRef = AtomicReference<QuickJsSession?>(null)
             // M84-M：本插件的 stream 增量接收器（插件 emit → llm.emit → 这里）。
             val streamSinks = ConcurrentHashMap<String, (String) -> Unit>()
@@ -803,18 +859,27 @@ class PluginResidentRuntime(
                 }
 
                 override fun callAsync(method: String, payloadJson: String, callId: Int) {
-                    hostExecutor.execute {
-                        val reply = sandbox.call(method, payloadJson)
-                        val payload = if (reply.ok) {
-                            reply.payloadJson
-                        } else {
-                            buildJsonObject {
-                                put("message", reply.error ?: "宿主拒绝")
-                                put("code", reply.code ?: "PLUGIN_HOST_ERROR")
-                                put("fatal", true)
-                            }.toString()
+                    try {
+                        hostExecutor.execute {
+                            val reply = sandbox.call(method, payloadJson)
+                            val payload = if (reply.ok) {
+                                reply.payloadJson
+                            } else {
+                                buildJsonObject {
+                                    put("message", reply.error ?: "宿主拒绝")
+                                    put("code", reply.code ?: "PLUGIN_HOST_ERROR")
+                                    put("fatal", true)
+                                }.toString()
+                            }
+                            jsRef.get()?.complete(callId, reply.ok, payload)
                         }
-                        jsRef.get()?.complete(callId, reply.ok, payload)
+                    } catch (e: java.util.concurrent.RejectedExecutionException) {
+                        val payload = buildJsonObject {
+                            put("message", "插件宿主并发队列已满或已关闭")
+                            put("code", "HOST_BUSY")
+                            put("fatal", true)
+                        }.toString()
+                        jsRef.get()?.complete(callId, false, payload)
                     }
                 }
             })
@@ -877,7 +942,7 @@ class PluginResidentRuntime(
                 record = record,
                 session = session,
                 hostExecutor = hostExecutor,
-                channel = Channel(Channel.UNLIMITED),
+                channel = Channel(capacity = 128, onBufferOverflow = kotlinx.coroutines.channels.BufferOverflow.DROP_OLDEST),
                 job = null,
                 keys = keys,
                 subscriptions = subscriptions,
@@ -895,9 +960,34 @@ class PluginResidentRuntime(
                 startedAt = System.currentTimeMillis(),
                 error = null,
             )
-            residency.job = scope.launch(Dispatchers.IO) { consume(residency) }
-            residencies[record.id] = residency
-            starting.remove(record.id)
+            var accepted = false
+            var previous: Residency? = null
+            synchronized(lifecycleLock) {
+                if (!closed && genCounter.get() == startGen) {
+                    residency.job = scope.launch(Dispatchers.IO) { consume(residency) }
+                    previous = residencies.put(record.id, residency)
+                    starting.remove(record.id)
+                    accepted = true
+                } else {
+                    starting.remove(record.id)
+                }
+            }
+            if (!accepted) {
+                Log.i(TAG, "resident start discarded (stopped during boot) plugin=${record.id}")
+                residency.channel.close()
+                runCatching { session.close() }
+                hostExecutor.shutdownNow()
+                return@launch
+            }
+            previous?.let { old ->
+                old.job?.cancel()
+                old.channel.close()
+                old.streamSinks.clear()
+                Thread({
+                    runCatching { old.session.close() }
+                    runCatching { old.hostExecutor.shutdownNow() }
+                }, "dsh-resident-replace").apply { isDaemon = true }.start()
+            }
             Log.i(
                 TAG,
                 "resident started plugin=${record.id} keys=${keys.joinToString(",")} " +
@@ -922,14 +1012,17 @@ class PluginResidentRuntime(
     }
 
     private fun stop(pluginId: String) {
-        starting.remove(pluginId)
-        val residency = residencies.remove(pluginId) ?: return
+        val residency = synchronized(lifecycleLock) {
+            generations.computeIfAbsent(pluginId) { java.util.concurrent.atomic.AtomicLong(0) }.incrementAndGet()
+            starting.remove(pluginId)
+            residencies.remove(pluginId)
+        } ?: return
         // Capture this generation's executor before a new residency can reuse the plugin id.
         val hostExecutor = residency.hostExecutor
         residency.job?.cancel()
         residency.channel.close()
         residency.streamSinks.clear()
-        scope.launch(Dispatchers.IO) {
+        val cleanup = {
             // M84-I：停用/重载前先跑 ctx.effect 的 cleanup（best-effort，3s 超时）。
             if (residency.cleanups > 0) {
                 val outcome = runCatching { residency.session.dispatch("shutdown", "{}", 3_000) }.getOrNull()
@@ -944,7 +1037,12 @@ class PluginResidentRuntime(
                 }
             }
             runCatching { residency.session.close() }
-            hostExecutor.shutdownNow()
+            runCatching { hostExecutor.shutdownNow() }
+        }
+        if (scope.coroutineContext[kotlinx.coroutines.Job]?.isActive == true) {
+            scope.launch(Dispatchers.IO) { cleanup() }
+        } else {
+            Thread(Runnable { cleanup() }, "dsh-resident-stop-$pluginId").apply { isDaemon = true }.start()
         }
         Log.i(TAG, "resident stopped plugin=$pluginId")
     }
@@ -1316,8 +1414,10 @@ class PluginResidentRuntime(
     }
 
     private fun addError(pluginId: String, message: String) {
-        recentErrors.addLast("[${System.currentTimeMillis()}] $pluginId: $message")
-        while (recentErrors.size > 40) recentErrors.removeFirst()
+        synchronized(errorLock) {
+            recentErrors.addLast("[${System.currentTimeMillis()}] $pluginId: $message")
+            while (recentErrors.size > 40) recentErrors.removeFirst()
+        }
     }
 
     companion object {

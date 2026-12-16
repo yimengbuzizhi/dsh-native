@@ -1,6 +1,10 @@
 package xin.dshaa.core.llm
 
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.isActive
+import kotlinx.coroutines.job
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
@@ -93,16 +97,26 @@ class WebSearchClient(
             .header("anthropic-version", LlmConfig.ANTHROPIC_VERSION)
             .header("Content-Type", "application/json")
             .build()
+        val call = http.newCall(request)
+        @OptIn(kotlinx.coroutines.InternalCoroutinesApi::class)
+        val cancelHandle = currentCoroutineContext().job.invokeOnCompletion(onCancelling = true) { call.cancel() }
         val text = try {
-            http.newCall(request).execute().use { response ->
+            call.execute().use { response ->
                 val payload = response.body?.string().orEmpty()
                 if (!response.isSuccessful) {
                     throw SearchException("搜索请求失败 HTTP ${response.code}: ${payload.take(300)}")
                 }
                 payload
             }
+        } catch (e: CancellationException) {
+            throw e
         } catch (e: IOException) {
+            if (!kotlinx.coroutines.currentCoroutineContext().isActive) {
+                throw CancellationException("search cancelled", e)
+            }
             throw SearchException("搜索请求失败：${e.message ?: e.javaClass.simpleName}")
+        } finally {
+            cancelHandle.dispose()
         }
         parseResponse(ProtocolJson.json.parseToJsonElement(text).jsonObject)
     }
@@ -169,10 +183,14 @@ class WebSearchClient(
     companion object {
         private val JSON = "application/json".toMediaType()
 
-        fun defaultSearchClient(): OkHttpClient = OkHttpClient.Builder()
-            .connectTimeout(30, TimeUnit.SECONDS)
-            .readTimeout(120, TimeUnit.SECONDS)
-            .writeTimeout(30, TimeUnit.SECONDS)
-            .build()
+        private val SHARED_SEARCH_CLIENT: OkHttpClient by lazy {
+            LlmClient.defaultClient().newBuilder()
+                .connectTimeout(30, TimeUnit.SECONDS)
+                .readTimeout(120, TimeUnit.SECONDS)
+                .writeTimeout(30, TimeUnit.SECONDS)
+                .build()
+        }
+
+        fun defaultSearchClient(): OkHttpClient = SHARED_SEARCH_CLIENT
     }
 }

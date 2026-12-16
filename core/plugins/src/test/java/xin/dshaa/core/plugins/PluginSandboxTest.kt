@@ -210,5 +210,48 @@ class PluginSandboxTest {
         assertTrue(reply(sandbox, "fs.mkdir", """{"path":"data://index","recursive":true}""").ok())
         assertTrue(reply(sandbox, "fs.write", """{"path":"data://index/state.json","text":"{\"v\":1}"}""").ok())
         assertEquals("""{"v":1}""", reply(sandbox, "fs.read", """{"path":"data://index/state.json"}""").text("text"))
+
+        // C-5: fs.copy / fs.rename 不能向只读 pluginDir 写入
+        val copyToPlugin = reply(
+            sandbox,
+            "fs.copy",
+            """{"from":"data://index/state.json","to":"plugin://assets/pwn.txt"}""",
+        )
+        assertFalse(copyToPlugin.ok())
+        assertEquals("PERMISSION_DENIED", copyToPlugin.text("code"))
+
+        val renameToPlugin = reply(
+            sandbox,
+            "fs.rename",
+            """{"from":"data://index/state.json","to":"plugin://assets/pwn.txt"}""",
+        )
+        assertFalse(renameToPlugin.ok())
+        assertEquals("PERMISSION_DENIED", renameToPlugin.text("code"))
+    }
+
+    @Test
+    fun hostCallBlocksInternalBridgeMethodsAndPrivateNetwork() {
+        val workspace = tempDir("dsh-ws")
+        var forwarded = false
+        val bridge = object : PluginHostBridge {
+            override fun call(method: String, payloadJson: String): String {
+                forwarded = true
+                return """{"ok":true}"""
+            }
+        }
+        val zeroPerm = PluginSandbox("demo", workspace, emptyList(), emptyList(), bridge = bridge)
+        // C-1: host.call 严禁透传内部原语 zip.zstd / surface.command / ocr.recognize
+        for (method in listOf("zip.zstd", "surface.command", "ocr.recognize")) {
+            val res = reply(zeroPerm, "host.call", """{"method":"$method","args":{}}""")
+            assertFalse(res.ok(), "expected $method to be blocked via host.call")
+            assertEquals("PERMISSION_DENIED", res.text("code"))
+        }
+        assertFalse(forwarded)
+
+        // H-2: 内网地址即使用 net:any 也被拦截
+        val netAny = PluginSandbox("demo", workspace, perms("net:any"), listOf("net:any"))
+        val priv = reply(netAny, "net.fetch", """{"url":"https://192.168.1.1/admin"}""")
+        assertFalse(priv.ok())
+        assertEquals("PERMISSION_DENIED", priv.text("code"))
     }
 }

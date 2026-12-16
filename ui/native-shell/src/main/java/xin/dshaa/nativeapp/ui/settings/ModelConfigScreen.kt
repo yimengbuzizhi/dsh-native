@@ -94,6 +94,7 @@ fun ModelConfigScreen(
     var showChannelDialog by remember { mutableStateOf(false) }
     var showKey by remember { mutableStateOf(false) }
     var testing by remember { mutableStateOf(false) }
+    var testJob by remember { mutableStateOf<kotlinx.coroutines.Job?>(null) }
     var testResult by remember { mutableStateOf<String?>(null) }
     var testOk by remember { mutableStateOf(false) }
     var paramsExpanded by remember { mutableStateOf(true) }
@@ -192,15 +193,40 @@ fun ModelConfigScreen(
                     SettingsConnectionButton(
                         testing = testing,
                         onClick = {
-                            if (testing) return@SettingsConnectionButton
+                            if (testing) {
+                                testJob?.cancel()
+                                testJob = null
+                                testing = false
+                                testResult = "已取消连接测试"
+                                testOk = false
+                                return@SettingsConnectionButton
+                            }
+                            testJob?.cancel()
                             testing = true
                             testResult = null
-                            scope.launch {
-                                val result = runCatching { onTestConnection() }.getOrElse { "连接失败：${it.message}" }
-                                testOk = result.startsWith("连接成功")
-                                testResult = result
-                                testing = false
+                            var launched: kotlinx.coroutines.Job? = null
+                            launched = scope.launch {
+                                try {
+                                    val result = onTestConnection()
+                                    if (testJob === launched) {
+                                        testOk = result.startsWith("连接成功")
+                                        testResult = result
+                                    }
+                                } catch (e: kotlinx.coroutines.CancellationException) {
+                                    throw e
+                                } catch (e: Throwable) {
+                                    if (testJob === launched) {
+                                        testOk = false
+                                        testResult = "连接失败：${e.message}"
+                                    }
+                                } finally {
+                                    if (testJob === launched) {
+                                        testing = false
+                                        testJob = null
+                                    }
+                                }
                             }
+                            testJob = launched
                         },
                     )
                     Spacer(Modifier.width(12.dp))
@@ -255,7 +281,7 @@ fun ModelConfigScreen(
                     placeholder = SettingsStore.defaultBaseUrl(provider.id),
                 )
                 Text(
-                    "实际请求地址：${requestUrl(settings.baseUrl.ifBlank { SettingsStore.defaultBaseUrl(settings.providerId) })}",
+                    "实际请求地址：${requestUrl(settings.baseUrl.ifBlank { SettingsStore.defaultBaseUrl(settings.providerId) }, settings.protocol)}",
                     style = MaterialTheme.typography.labelSmall,
                     color = c.faint,
                 )
@@ -679,8 +705,15 @@ private val REASONING_CHOICES = listOf(
     "max" to "最高（Max）",
 )
 
-private fun requestUrl(base: String): String {
+private fun requestUrl(base: String, protocol: String): String {
     val b = base.trim().trimEnd('/')
+    if (protocol.equals("openai", ignoreCase = true)) {
+        return when {
+            b.endsWith("/chat/completions") -> b
+            b.endsWith("/v1") -> "$b/chat/completions"
+            else -> "$b/v1/chat/completions"
+        }
+    }
     return when {
         b.endsWith("/v1/messages") -> b
         b.endsWith("/v1") -> "$b/messages"

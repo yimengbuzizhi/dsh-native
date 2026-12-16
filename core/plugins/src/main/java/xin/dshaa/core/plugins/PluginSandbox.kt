@@ -442,8 +442,8 @@ class PluginSandbox(
     private fun fsRename(args: JsonObject): Reply {
         val from = args.text("from") ?: throw IllegalArgumentException("fs.rename 缺少 from")
         val to = args.text("to") ?: throw IllegalArgumentException("fs.rename 缺少 to")
-        val source = fsFile(from)
-        val target = fsFile(to)
+        val source = fsFile(from, write = true)
+        val target = fsFile(to, write = true)
         if (!source.exists()) throw IOException("源路径不存在：$from")
         val parent = target.parentFile
         if (parent != null && !parent.exists()) throw IOException("目标上级目录不存在：${parent.path}")
@@ -455,7 +455,7 @@ class PluginSandbox(
         val from = args.text("from") ?: throw IllegalArgumentException("fs.copy 缺少 from")
         val to = args.text("to") ?: throw IllegalArgumentException("fs.copy 缺少 to")
         val source = fsFile(from)
-        val target = fsFile(to)
+        val target = fsFile(to, write = true)
         val parent = target.parentFile
         if (parent != null && !parent.exists()) throw IOException("目标上级目录不存在：${parent.path}")
         if (source.isDirectory) {
@@ -464,6 +464,9 @@ class PluginSandbox(
             var total = 0L
             source.walkTopDown().forEach { child ->
                 if (child == source) return@forEach
+                if (java.nio.file.Files.isSymbolicLink(child.toPath())) {
+                    throw PluginPathException("复制目录时不允许符号链接：${child.name}")
+                }
                 val relative = child.relativeTo(source).path
                 val dest = File(target, relative)
                 if (child.isDirectory) {
@@ -491,7 +494,7 @@ class PluginSandbox(
         val destRaw = args.text("destination") ?: throw IllegalArgumentException("fs.zip 缺少 destination")
         val source = fsFile(sourceRaw)
         if (!source.exists()) throw IOException("源路径不存在：$sourceRaw")
-        val destination = fsFile(destRaw)
+        val destination = fsFile(destRaw, write = true)
         destination.parentFile?.mkdirs()
         val includeRoot = !args.containsKey("includeRoot") || args.flag("includeRoot")
         var entries = 0
@@ -515,6 +518,9 @@ class PluginSandbox(
                 val rootPrefix = if (includeRoot) base.name + "/" else ""
                 base.walkTopDown().forEach { child ->
                     if (child == base) return@forEach
+                    if (java.nio.file.Files.isSymbolicLink(child.toPath())) {
+                        throw PluginPathException("压缩目录时不允许符号链接：${child.name}")
+                    }
                     val relative = child.relativeTo(base).path.replace('\\', '/')
                     if (child.isDirectory) {
                         zip.putNextEntry(java.util.zip.ZipEntry(rootPrefix + relative + "/"))
@@ -538,7 +544,7 @@ class PluginSandbox(
         val destRaw = args.text("destination") ?: throw IllegalArgumentException("fs.unzip 缺少 destination")
         val source = fsFile(sourceRaw)
         if (!source.isFile) throw IOException("源文件不存在：$sourceRaw")
-        val destination = fsFile(destRaw)
+        val destination = fsFile(destRaw, write = true)
         if (!destination.mkdirs() && !destination.isDirectory) throw IOException("建不了解压目录：$destRaw")
         val destCanonical = destination.canonicalFile
         val prefix = destCanonical.path + File.separator
@@ -641,9 +647,9 @@ class PluginSandbox(
         if (!input.isFile) return fail("文件不存在：${input.name}", "NOT_FOUND")
         val outRaw = args.text("out")?.trim().orEmpty()
         val output = when {
-            outRaw.isNotEmpty() -> fsFile(outRaw)
-            mode == "compress" -> File(input.parentFile, input.name + ".zst")
-            else -> File(input.parentFile, input.name.removeSuffix(".zst") + ".out")
+            outRaw.isNotEmpty() -> fsFile(outRaw, write = true)
+            mode == "compress" -> fsFile(File(input.parentFile, input.name + ".zst").path, write = true)
+            else -> fsFile(File(input.parentFile, input.name.removeSuffix(".zst") + ".out").path, write = true)
         }
         if (output.absolutePath == input.absolutePath) {
             throw IllegalArgumentException("输入和输出不能是同一个文件（会边读边写坏）")
@@ -694,9 +700,20 @@ class PluginSandbox(
         val headers = args["headers"] as? JsonObject
         var current = initial
         var redirects = 0
+        var originHost: String? = null
+        var originPort = -1
+        var stripSensitiveHeaders = false
 
         while (true) {
             val uri = parseAllowedUri(current)
+            val thisHost = uri.host?.lowercase()?.trimEnd('.')
+            val thisPort = if (uri.port > 0) uri.port else 443
+            if (originHost == null) {
+                originHost = thisHost
+                originPort = thisPort
+            } else if (thisHost != originHost || thisPort != originPort) {
+                stripSensitiveHeaders = true
+            }
             val connection = (uri.toURL().openConnection() as HttpURLConnection).apply {
                 instanceFollowRedirects = false
                 connectTimeout = CONNECT_TIMEOUT_MS
@@ -707,7 +724,10 @@ class PluginSandbox(
                 setRequestProperty("Accept-Encoding", "identity")
                 headers?.forEach { (name, value) ->
                     val key = name.trim()
-                    if (key.isNotEmpty() && key.lowercase() !in FORBIDDEN_HEADERS) {
+                    val lower = key.lowercase()
+                    if (key.isNotEmpty() && lower !in FORBIDDEN_HEADERS &&
+                        (!stripSensitiveHeaders || lower !in SENSITIVE_REDIRECT_HEADERS)
+                    ) {
                         runCatching { setRequestProperty(key, value.jsonPrimitive.content.take(1000)) }
                     }
                 }
@@ -771,8 +791,19 @@ class PluginSandbox(
         if (PluginPermissions.isLoopbackOrLocal(host)) {
             throw PluginAccessDenied("插件不能访问本机/链路本地地址：$host")
         }
+        if (PluginPermissions.isPrivate(host)) {
+            throw PluginAccessDenied("插件不能访问内网地址：$host")
+        }
         if (!PluginPermissions.netAllows(grants, host)) {
             throw PluginAccessDenied("插件没有访问 $host 的权限（manifest 里声明 net:$host）")
+        }
+        val resolved = try {
+            java.net.InetAddress.getAllByName(host)
+        } catch (e: Exception) {
+            throw IOException("域名解析失败：$host", e)
+        }
+        if (resolved.isEmpty() || resolved.any { PluginPermissions.isBlockedAddress(it, allowPrivate = false) }) {
+            throw PluginAccessDenied("域名 $host 解析到了本机或内网地址，已拦截")
         }
         return uri
     }
@@ -806,31 +837,43 @@ class PluginSandbox(
         fun writeText(text: String) = body.write(text.toByteArray(Charsets.UTF_8))
         fun writeCrlf() = writeText("\r\n")
 
+        fun sanitizeHeaderToken(raw: String): String =
+            raw.replace("\r", "").replace("\n", "").replace("\"", "")
+
         fields.forEach { (name, value) ->
+            val safeName = sanitizeHeaderToken(name)
+            val content = (value as? JsonPrimitive)?.content ?: value.toString()
+            val nameBytes = safeName.toByteArray(Charsets.UTF_8).size
+            val contentBytes = content.toByteArray(Charsets.UTF_8).size
+            if (body.size().toLong() + contentBytes + nameBytes + 128 > MAX_UPLOAD_BYTES) {
+                throw IOException("上传内容太大（>${MAX_UPLOAD_BYTES / 1024 / 1024}MB）")
+            }
             writeText("--$boundary")
             writeCrlf()
-            writeText("Content-Disposition: form-data; name=\"${name.replace("\"", "")}\"")
+            writeText("Content-Disposition: form-data; name=\"$safeName\"")
             writeCrlf()
             writeCrlf()
-            writeText((value as? JsonPrimitive)?.content ?: value.toString())
+            writeText(content)
             writeCrlf()
         }
         files.forEach { element ->
             val file = element as? JsonObject ?: return@forEach
-            val field = file.text("field") ?: file.text("field_name") ?: "file"
+            val field = sanitizeHeaderToken(file.text("field") ?: file.text("field_name") ?: "file")
             val path = file.text("path") ?: file.text("file_path") ?: throw IllegalArgumentException("net.upload 的文件缺少 path")
-            val contentType = file.text("contentType") ?: file.text("content_type") ?: "application/octet-stream"
+            val contentType = sanitizeHeaderToken(
+                file.text("contentType") ?: file.text("content_type") ?: "application/octet-stream",
+            )
             val local = fsFile(path)
             if (!local.isFile) throw IOException("上传的文件不存在：$path")
             if (body.size().toLong() + local.length() > MAX_UPLOAD_BYTES) {
                 throw IOException("上传内容太大（>${MAX_UPLOAD_BYTES / 1024 / 1024}MB）")
             }
-            val name = file.text("name") ?: local.name
+            val name = sanitizeHeaderToken(file.text("name") ?: local.name)
             writeText("--$boundary")
             writeCrlf()
             writeText(
-                "Content-Disposition: form-data; name=\"${field.replace("\"", "")}\"; " +
-                    "filename=\"${name.replace("\"", "")}\"",
+                "Content-Disposition: form-data; name=\"$field\"; " +
+                    "filename=\"$name\"",
             )
             writeCrlf()
             writeText("Content-Type: $contentType")
@@ -900,22 +943,38 @@ class PluginSandbox(
         val method = args.text("method")?.trim().orEmpty()
         if (method.isEmpty()) throw IllegalArgumentException("host.call 缺少 method")
         val callArgs = args["args"] as? JsonObject ?: JsonObject(emptyMap())
-        val needsDevice = method.startsWith("device.") || method.startsWith("ui.") || method.startsWith("app.")
-        if (needsDevice && PluginPermissions.DEVICE !in grants) {
+        val isDeviceMethod = method.startsWith("device.") || method.startsWith("ui.") || method.startsWith("app.")
+        val isMemoryMethod = method.startsWith("memory.")
+        val isTerminalMethod = method.startsWith("terminal.")
+        val isFileIntentMethod = method == "file.open" || method == "file.share"
+        if (!isDeviceMethod && !isMemoryMethod && !isTerminalMethod && !isFileIntentMethod) {
+            throw PluginAccessDenied("host.call 不允许调用未白名单化的方法：$method")
+        }
+        if (isDeviceMethod && PluginPermissions.DEVICE !in grants) {
             throw PluginAccessDenied("插件没有设备权限（manifest 里声明 device，并在插件页确认）")
         }
-        if (method.startsWith("memory.") && PluginPermissions.MEMORY !in grants) {
+        if (isMemoryMethod && PluginPermissions.MEMORY !in grants) {
             throw PluginAccessDenied("插件没有记忆库权限（manifest 里声明 memory，并在插件页确认）")
         }
         // 终端会话 = 以 App 身份跑任意命令（还能跨调用保持状态），和 shell 是同一档危险能力。
-        if (method.startsWith("terminal.") && !PluginPermissions.shellGranted(grants)) {
+        if (isTerminalMethod && !PluginPermissions.shellGranted(grants)) {
             throw PluginAccessDenied("插件没有 shell 权限（真 PTY 终端会话需要 manifest 声明 shell 并在插件页确认）")
         }
-        if ((method == "file.open" || method == "file.share") && PluginPermissions.fsMode(grants) == PluginFsMode.NONE) {
-            throw PluginAccessDenied("插件没有文件权限（manifest 里要声明 fs:workspace / fs:any）")
+        var forwardedArgs = callArgs
+        if (isFileIntentMethod) {
+            if (PluginPermissions.fsMode(grants) == PluginFsMode.NONE) {
+                throw PluginAccessDenied("插件没有文件权限（manifest 里要声明 fs:workspace / fs:any）")
+            }
+            val rawPath = callArgs.text("path")?.trim().orEmpty()
+            if (rawPath.isEmpty()) throw IllegalArgumentException("$method 缺少 path")
+            val resolved = fsFile(rawPath, write = false)
+            forwardedArgs = buildJsonObject {
+                callArgs.forEach { (k, v) -> if (k != "path") put(k, v) }
+                put("path", resolved.absolutePath)
+            }
         }
         val host = bridge ?: return fail("当前宿主没有实现 $method", "NOT_SUPPORTED")
-        val reply = host.call(method, callArgs.toString())
+        val reply = host.call(method, forwardedArgs.toString())
             ?: return fail("当前宿主没有实现 $method", "NOT_SUPPORTED")
         return Reply(true, reply)
     }
@@ -1160,6 +1219,9 @@ class PluginSandbox(
         val METHODS = setOf("GET", "POST", "PUT", "PATCH", "DELETE", "HEAD")
         val FORBIDDEN_HEADERS = setOf(
             "host", "content-length", "connection", "transfer-encoding", "upgrade", "keep-alive",
+        )
+        val SENSITIVE_REDIRECT_HEADERS = setOf(
+            "authorization", "cookie", "proxy-authorization", "x-api-key", "x-auth-token", "api-key",
         )
     }
 }

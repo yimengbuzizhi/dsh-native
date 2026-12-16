@@ -456,7 +456,7 @@ bool JsMachine::OpenRuntime() {
     JSRuntime* runtime = JS_NewRuntime();
     if (runtime == nullptr) return false;
     JS_SetRuntimeOpaque(runtime, this);
-    JS_SetMemoryLimit(runtime, 256ull * 1024 * 1024);
+    JS_SetMemoryLimit(runtime, 128ull * 1024 * 1024);
     JS_SetMaxStackSize(runtime, 4ull * 1024 * 1024);
     JS_SetInterruptHandler(runtime, &JsMachine::InterruptHandler, this);
     JSContext* ctx = JS_NewContext(runtime);
@@ -486,14 +486,21 @@ void JsMachine::CloseRuntime() {
     active_.store(false);
     ResetRoot();
     if (ctx_ != nullptr) {
-        JS_FreeContext(ctx_);  // 未结算的 pending JSValue 随 runtime 释放
+        // 先释放未结算的 pending Promise 回调句柄，避免 JS_FreeRuntime 引用计数泄漏/断言失败。
+        for (auto& kv : pending_) {
+            if (!JS_IsUndefined(kv.second.resolve)) JS_FreeValue(ctx_, kv.second.resolve);
+            if (!JS_IsUndefined(kv.second.reject)) JS_FreeValue(ctx_, kv.second.reject);
+        }
+        pending_.clear();
+        JS_FreeContext(ctx_);
         ctx_ = nullptr;
+    } else {
+        pending_.clear();
     }
     if (runtime_ != nullptr) {
         JS_FreeRuntime(runtime_);
         runtime_ = nullptr;
     }
-    pending_.clear();
     {
         std::lock_guard<std::mutex> guard(lock_);
         queue_.clear();
@@ -563,7 +570,12 @@ void JsMachine::AdoptRootResult(JSContext* ctx, JSValueConst value) {
     bool thenable = false;
     if (JS_IsObject(value) || JS_IsFunction(ctx, value)) {
         then = JS_GetPropertyStr(ctx, value, "then");
-        thenable = JS_IsFunction(ctx, then);
+        if (JS_IsException(then)) {
+            JS_FreeValue(ctx, JS_GetException(ctx));
+            then = JS_UNDEFINED;
+        } else {
+            thenable = JS_IsFunction(ctx, then);
+        }
     }
     JSValue ignored;
     if (thenable) {
@@ -575,7 +587,7 @@ void JsMachine::AdoptRootResult(JSContext* ctx, JSValueConst value) {
     }
     if (JS_IsException(ignored)) JS_FreeValue(ctx, JS_GetException(ctx));
     else JS_FreeValue(ctx, ignored);
-    if (thenable) JS_FreeValue(ctx, then);
+    if (!JS_IsUndefined(then)) JS_FreeValue(ctx, then);
     JS_FreeValue(ctx, done);
     JS_FreeValue(ctx, fail);
     JS_FreeValue(ctx, global);
@@ -651,7 +663,8 @@ std::vector<uint8_t> JsMachine::Dispatch(const std::vector<uint8_t>& method, con
         std::string rendered = RenderThrown(ctx_, exception);
         JS_FreeValue(ctx_, exception);
         active_.store(false);
-        return std::vector<uint8_t>(ErrorEnvelope(rendered).begin(), ErrorEnvelope(rendered).end());
+        const std::string envelope = ErrorEnvelope(rendered);
+        return std::vector<uint8_t>(envelope.begin(), envelope.end());
     }
     AdoptRootResult(ctx_, result);
     JS_FreeValue(ctx_, result);

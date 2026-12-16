@@ -194,7 +194,7 @@ class FloatingWindowManager(
      * 截整屏：优先 shell `screencap -p` 的 stdout（App 已有 Shizuku/root，不依赖无障碍），
      * 拿不到时再用无障碍 takeScreenshot。两条路都要在 overlay INVISIBLE 时调用。
      */
-    private suspend fun capturePhysicalScreen(): Bitmap? {
+    private suspend fun capturePhysicalScreen(): Bitmap? = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
         if (DeviceShell.canUseShellIdentity()) {
             val bytes = runCatching {
                 DeviceShell.runBytes("screencap -p", ShellIdentity.SHELL)
@@ -203,16 +203,19 @@ class FloatingWindowManager(
             if (bytes != null) {
                 val bitmap = BitmapFactory.decodeByteArray(bytes, 0, bytes.size)
                 Log.d(TAG, "shell screencap decode=${bitmap?.width}x${bitmap?.height}")
-                if (bitmap != null) return bitmap
+                if (bitmap != null) return@withContext bitmap
             }
         }
         val fallback = A11y.screenshot()
         Log.d(TAG, "a11y screenshot=${fallback?.width}x${fallback?.height}")
-        return fallback
+        fallback
     }
 
     fun destroy() {
+        handler.removeCallbacksAndMessages(null)
         scope.cancel()
+        runCatching { state.ocrBitmap?.recycle() }
+        state.ocrBitmap = null
         hideStatusIndicator()
         composeView?.let {
             cancelFocusAndHideIme()

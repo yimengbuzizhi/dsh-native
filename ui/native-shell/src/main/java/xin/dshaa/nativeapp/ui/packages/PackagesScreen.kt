@@ -173,14 +173,16 @@ fun PackagesScreen(
     val skillPicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
         if (uri != null) onImportSkill(uri)
     }
-    // MCP 配置：{"mcpServers": {...}} 或直接 map。
+    // MCP 配置：{"mcpServers": {...}} 或直接 map（IO 线程读取避免卡主线程）。
     val mcpPicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
         if (uri == null) return@rememberLauncherForActivityResult
-        val text = runCatching {
-            context.contentResolver.openInputStream(uri)?.bufferedReader()?.use { it.readText() }.orEmpty()
-        }.getOrDefault("")
-        val result = mcp.importJson(text)
         scope.launch {
+            val result = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                val text = runCatching {
+                    context.contentResolver.openInputStream(uri)?.bufferedReader()?.use { it.readText() }.orEmpty()
+                }.getOrDefault("")
+                mcp.importJson(text)
+            }
             snackbar.showSnackbar(
                 result.fold(
                     { "已导入 $it 个 MCP 服务器" },

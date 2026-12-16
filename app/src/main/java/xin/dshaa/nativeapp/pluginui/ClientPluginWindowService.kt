@@ -156,12 +156,18 @@ class ClientPluginWindowService : Service() {
             stopSelf()
             return START_NOT_STICKY
         }
+        if (!Settings.canDrawOverlays(this) || !::windowManager.isInitialized) {
+            Log.w(TAG, "no overlay permission or windowManager uninitialized, stop")
+            stopSelf()
+            return START_NOT_STICKY
+        }
+        val kindChanged = parsed != kind
         kind = parsed
         containerTitle = intent?.getStringExtra(EXTRA_TITLE)?.trim()
             ?.ifBlank { null }
             ?: ContainerSpec.defaultTitle(kind, intent?.getStringExtra(EXTRA_PLUGIN_NAME).orEmpty())
-        if (root != null && (id != pluginId || dir != pluginDir || entry != entryPath)) {
-            // 同一时间只留一个插件窗口：换插件先拆旧的
+        if (root != null && (id != pluginId || dir != pluginDir || entry != entryPath || kindChanged)) {
+            // 同一时间只留一个插件窗口：换插件或切容器模式先拆旧的
             removeOverlay()
         }
         pluginId = id
@@ -188,7 +194,9 @@ class ClientPluginWindowService : Service() {
     }
 
     override fun onDestroy() {
+        main.removeCallbacksAndMessages(null)
         collectJob?.cancel()
+        collectJob = null
         scope.cancel()
         removeOverlay()
         super.onDestroy()
@@ -196,10 +204,15 @@ class ClientPluginWindowService : Service() {
     }
 
     private fun removeOverlay() {
-        proxyView?.let { runCatching { windowManager.removeView(it) } }
+        collectJob?.cancel()
+        collectJob = null
+        main.removeCallbacksAndMessages(null)
+        if (::windowManager.isInitialized) {
+            proxyView?.let { runCatching { windowManager.removeView(it) } }
+            root?.let { runCatching { windowManager.removeView(it) } }
+        }
         proxyView = null
         proxyParams = null
-        root?.let { runCatching { windowManager.removeView(it) } }
         webView?.let { web ->
             runCatching { web.loadUrl("about:blank") }
             runCatching { web.removeJavascriptInterface(BRIDGE_NAME) }
@@ -211,44 +224,55 @@ class ClientPluginWindowService : Service() {
         synchronized(touchLock) { touchUnion = null }
     }
 
-    private fun showView(): Boolean = try {
-        val geometry = ContainerSpec.geometry(kind)
-        // 有宿主适配层（assets/client-host/adapters/<id>.js）的插件默认走「窗口可触摸 + 适配层收窗口」
-        // 这一条，界面才不会被 Android 12+ 压成 0.8 透明度。
-        // 只有悬浮窗才谈穿透：fullscreen / sheet 是用户主动打开的整块界面，必须整窗可点。
-        passThrough = kind == ContainerKind.FLOATING && !hasHostAdapter(pluginId)
-        val web = buildWebView()
-        val container = OverlayRoot(this)
-        if (geometry.chrome) container.background = chromeBackground()
-        val content: View = if (geometry.chrome) buildChrome(web) else web
-        container.addView(
-            content,
-            FrameLayout.LayoutParams(
-                FrameLayout.LayoutParams.MATCH_PARENT,
-                FrameLayout.LayoutParams.MATCH_PARENT,
-            ),
-        )
-        val lp = buildLayoutParams(geometry)
-        windowManager.addView(container, lp)
-        root = container
-        webView = web
-        params = lp
-        web.loadUrl(hostUrl())
-        Log.i(
-            TAG,
-            "container kind=${kind.wire} plugin=$pluginId entry=$entryPath " +
-                "${lp.width}x${lp.height} at ${lp.x},${lp.y} passThrough=$passThrough title=$containerTitle",
-        )
-        collectJob = scope.launch {
-            BigFish.state.collectLatest { snapshot ->
-                track(snapshot)
-                pushSession()
+    private fun showView(): Boolean {
+        var createdWeb: WebView? = null
+        return try {
+            val geometry = ContainerSpec.geometry(kind)
+            // 有宿主适配层（assets/client-host/adapters/<id>.js）的插件默认走「窗口可触摸 + 适配层收窗口」
+            // 这一条，界面才不会被 Android 12+ 压成 0.8 透明度。
+            // 只有悬浮窗才谈穿透：fullscreen / sheet 是用户主动打开的整块界面，必须整窗可点。
+            passThrough = kind == ContainerKind.FLOATING && !hasHostAdapter(pluginId)
+            val web = buildWebView()
+            createdWeb = web
+            val container = OverlayRoot(this)
+            if (geometry.chrome) container.background = chromeBackground()
+            val content: View = if (geometry.chrome) buildChrome(web) else web
+            container.addView(
+                content,
+                FrameLayout.LayoutParams(
+                    FrameLayout.LayoutParams.MATCH_PARENT,
+                    FrameLayout.LayoutParams.MATCH_PARENT,
+                ),
+            )
+            val lp = buildLayoutParams(geometry)
+            windowManager.addView(container, lp)
+            root = container
+            webView = web
+            createdWeb = null
+            params = lp
+            web.loadUrl(hostUrl())
+            Log.i(
+                TAG,
+                "container kind=${kind.wire} plugin=$pluginId entry=$entryPath " +
+                    "${lp.width}x${lp.height} at ${lp.x},${lp.y} passThrough=$passThrough title=$containerTitle",
+            )
+            collectJob?.cancel()
+            collectJob = scope.launch {
+                BigFish.state.collectLatest { snapshot ->
+                    track(snapshot)
+                    pushSession()
+                }
             }
+            true
+        } catch (error: Throwable) {
+            createdWeb?.let { web ->
+                runCatching { web.loadUrl("about:blank") }
+                runCatching { web.removeJavascriptInterface(BRIDGE_NAME) }
+                runCatching { web.destroy() }
+            }
+            Log.e(TAG, "add overlay failed: ${error.message}", error)
+            false
         }
-        true
-    } catch (error: Throwable) {
-        Log.e(TAG, "add overlay failed: ${error.message}", error)
-        false
     }
 
     /** 三种容器的窗口参数（几何全部来自 [ContainerSpec]，这里只做 dp→px 与标志位换算）。 */
@@ -428,6 +452,7 @@ class ClientPluginWindowService : Service() {
         settings.domStorageEnabled = true
         settings.allowFileAccess = false
         settings.allowContentAccess = false
+        settings.mixedContentMode = WebSettings.MIXED_CONTENT_NEVER_ALLOW
         settings.mediaPlaybackRequiresUserGesture = false
         settings.cacheMode = WebSettings.LOAD_DEFAULT
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
@@ -451,17 +476,26 @@ class ClientPluginWindowService : Service() {
                 Log.e(TAG, "web error $errorCode $description $failingUrl")
             }
 
+            override fun shouldOverrideUrlLoading(
+                view: WebView?,
+                request: WebResourceRequest?,
+            ): Boolean {
+                val url = request?.url ?: return true
+                // 严禁客户端插件 WebView 导航离开虚拟本地源（防止外站拿到 window.DSHNative 桥）。
+                return url.scheme != "https" || url.host != HOST
+            }
+
             override fun shouldInterceptRequest(
                 view: WebView?,
                 request: WebResourceRequest?,
             ): WebResourceResponse? {
-                val url = request?.url ?: return null
-                if (url.host != HOST) return null
+                val url = request?.url ?: return forbidden()
+                if (url.scheme != "https" || url.host != HOST) return forbidden()
                 val path = url.path.orEmpty()
                 return when {
                     path.startsWith("/host/") -> serveAsset(path.removePrefix("/host/"))
                     path.startsWith("/plugin/") -> servePluginFile(path.removePrefix("/plugin/"))
-                    else -> null
+                    else -> notFound()
                 }
             }
         }
@@ -477,8 +511,13 @@ class ClientPluginWindowService : Service() {
     }
 
     private fun serveAsset(relative: String): WebResourceResponse? {
-        val clean = relative.substringBefore('?').substringBefore('#')
-        if (clean.contains("..")) return notFound()
+        val clean = relative.substringBefore('?').substringBefore('#').trimStart('/')
+        val segments = clean.split('/')
+        if (clean.isEmpty() || clean.contains('\\') || clean.contains('\u0000') ||
+            segments.any { it.isEmpty() || it == "." || it == ".." }
+        ) {
+            return notFound()
+        }
         return runCatching {
             val stream = assets.open("client-host/$clean")
             response(stream, mimeOf(clean))
@@ -518,7 +557,13 @@ class ClientPluginWindowService : Service() {
             if (mime.startsWith("text/") || mime.contains("javascript") || mime.contains("json")) "UTF-8" else null,
             200,
             "OK",
-            mapOf("Access-Control-Allow-Origin" to "*", "Cache-Control" to "no-cache"),
+            mapOf(
+                "Access-Control-Allow-Origin" to "https://$HOST",
+                "Cache-Control" to "no-cache",
+                "Content-Security-Policy" to
+                    "default-src 'self' https://$HOST data: blob: 'unsafe-inline' 'unsafe-eval'; " +
+                    "connect-src 'self' https://$HOST; frame-ancestors 'none'",
+            ),
             stream,
         )
 
@@ -527,8 +572,17 @@ class ClientPluginWindowService : Service() {
         "UTF-8",
         404,
         "Not Found",
-        mapOf("Access-Control-Allow-Origin" to "*"),
+        mapOf("Access-Control-Allow-Origin" to "https://$HOST"),
         ByteArrayInputStream("not found".toByteArray()),
+    )
+
+    private fun forbidden(): WebResourceResponse = WebResourceResponse(
+        "text/plain",
+        "UTF-8",
+        403,
+        "Forbidden",
+        mapOf("Cache-Control" to "no-store"),
+        ByteArrayInputStream("blocked by plugin sandbox".toByteArray()),
     )
 
     private fun mimeOf(name: String): String = when (name.substringAfterLast('.', "").lowercase()) {

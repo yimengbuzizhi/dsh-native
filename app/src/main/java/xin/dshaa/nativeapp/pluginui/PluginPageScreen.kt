@@ -87,6 +87,8 @@ fun PluginPageScreen(
                     settings.javaScriptEnabled = true
                     settings.domStorageEnabled = true
                     settings.allowFileAccess = false
+                    settings.allowContentAccess = false
+                    settings.mixedContentMode = android.webkit.WebSettings.MIXED_CONTENT_NEVER_ALLOW
                     webViewClient = PluginPageClient(record, context.applicationContext.assets)
                     loadUrl(hostUrl(record, entry.entry))
                 }
@@ -145,14 +147,19 @@ private class PluginPageClient(
     private val record: PluginRecord,
     private val assets: android.content.res.AssetManager,
 ) : WebViewClient() {
+    override fun shouldOverrideUrlLoading(view: WebView?, request: WebResourceRequest?): Boolean {
+        val url = request?.url ?: return true
+        return url.scheme != "https" || url.host != HOST
+    }
+
     override fun shouldInterceptRequest(view: WebView?, request: WebResourceRequest?): WebResourceResponse? {
-        val url = request?.url ?: return null
-        if (url.host != HOST) return null
+        val url = request?.url ?: return forbidden()
+        if (url.scheme != "https" || url.host != HOST) return forbidden()
         val path = url.path.orEmpty()
         return when {
             path.startsWith("/host/") -> serveAsset(path.removePrefix("/host/"))
             path.startsWith("/plugin/") -> servePlugin(path.removePrefix("/plugin/"))
-            else -> null
+            else -> notFound()
         }
     }
 
@@ -168,10 +175,12 @@ private class PluginPageClient(
         val clean = rest.substringBefore('?').substringBefore('#')
         if (clean.isBlank() || clean.contains("..")) return notFound()
         val root = File(record.path).canonicalFile
+        val rootPrefix = root.path + File.separator
         var file = File(root, clean).canonicalFile
-        if (file.path != root.path && !file.path.startsWith(root.path + File.separator)) return notFound()
+        if (file.path != root.path && !file.path.startsWith(rootPrefix)) return notFound()
         if (!file.isFile && clean.startsWith("media/")) {
             file = File(root, clean.removePrefix("media/")).canonicalFile
+            if (file.path != root.path && !file.path.startsWith(rootPrefix)) return notFound()
         }
         if (!file.isFile) return notFound()
         return response(file.inputStream(), mimeOf(file.name))
@@ -182,7 +191,7 @@ private class PluginPageClient(
         if (mime.startsWith("text/") || mime.contains("javascript") || mime.contains("json")) "UTF-8" else null,
         200,
         "OK",
-        mapOf("Access-Control-Allow-Origin" to "*", "Cache-Control" to "no-cache"),
+        mapOf("Access-Control-Allow-Origin" to "https://$HOST", "Cache-Control" to "no-cache"),
         stream,
     )
 
@@ -191,8 +200,17 @@ private class PluginPageClient(
         "UTF-8",
         404,
         "Not Found",
-        mapOf("Access-Control-Allow-Origin" to "*"),
+        mapOf("Access-Control-Allow-Origin" to "https://$HOST"),
         ByteArrayInputStream("not found".toByteArray()),
+    )
+
+    private fun forbidden() = WebResourceResponse(
+        "text/plain",
+        "UTF-8",
+        403,
+        "Forbidden",
+        mapOf("Cache-Control" to "no-store"),
+        ByteArrayInputStream("blocked by plugin sandbox".toByteArray()),
     )
 
     private fun mimeOf(name: String): String = when (name.substringAfterLast('.', "").lowercase()) {
