@@ -1,42 +1,67 @@
 package xin.dshaa.ui.design.component
 
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.IntrinsicSize
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.selection.SelectionContainer
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.Check
+import androidx.compose.material.icons.rounded.ContentCopy
+import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalClipboardManager
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.font.FontStyle
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.withStyle
+import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.text.withLink
+import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import kotlinx.coroutines.delay
 import xin.dshaa.ui.design.theme.DshTheme2
 
 /**
- * 轻量 Markdown（M1 够用版）：代码块 / 标题 / 列表 / 引用 / 粗体 / 行内代码。
- * 流式时未闭合的代码围栏按代码块渲染，避免闪断。
- * M2 换 Operit 的流式渲染器（StreamKmpGraph），这里保留作降级实现。
+ * 优化版轻量 Markdown 渲染器：
+ * - 代码块（带语言徽章 + 一键复制 + 横向滚动）
+ * - 标题（克制字号阶梯 + 自然段前留白）
+ * - 引用块（全高自适应色条 + 柔底卡片，修复固定 46dp 截断问题）
+ * - 有序 / 无序列表、水平分隔线（--- / *** / ___）
+ * - 表格（表头柔底 + 隔行微着色 + 宽表横向滚动）
+ * - 行内：**粗体**、`代码`、*斜体*、~~删除线~~、[链接](url)
+ * - 流式渲染：已稳定段落走缓存解析，尾部未闭合段 O(1) 纯文本更新。
  */
 private sealed interface MdBlock {
     data class Paragraph(val text: String) : MdBlock
@@ -45,11 +70,13 @@ private sealed interface MdBlock {
     data class Bullets(val items: List<String>, val ordered: Boolean) : MdBlock
     data class Quote(val text: String) : MdBlock
     data class Table(val header: List<String>, val rows: List<List<String>>) : MdBlock
+    data object Divider : MdBlock
 }
 
 private val HEADING_REGEX = Regex("^(#{1,6})\\s+(.*)$")
 private val TABLE_SEP_REGEX = Regex("^\\s*\\|?[\\s:|-]+\\|\\s*$")
 private val BULLET_REGEX = Regex("^\\s*([-*+]|\\d+[.)])\\s+(.*)$")
+private val DIVIDER_REGEX = Regex("^\\s*(?:[-*_]\\s*){3,}$")
 private val LINK_REGEX = Regex("\\[([^\\]]+)]\\(([^)\\s]+)\\)")
 
 private fun parseMarkdown(src: String): List<MdBlock> {
@@ -67,16 +94,17 @@ private fun parseMarkdown(src: String): List<MdBlock> {
 
     while (i < lines.size) {
         val line = lines[i]
-        if (line.startsWith("```")) {
+        val trimmedStart = line.trimStart()
+        if (trimmedStart.startsWith("```")) {
             flushPara()
-            val lang = line.removePrefix("```").trim()
+            val lang = trimmedStart.removePrefix("```").trim()
             val code = StringBuilder()
             i++
-            while (i < lines.size && !lines[i].startsWith("```")) {
+            while (i < lines.size && !lines[i].trimStart().startsWith("```")) {
                 code.append(lines[i]).append('\n')
                 i++
             }
-            if (i < lines.size) i++ // 吃掉闭合围栏；未闭合也照常结束
+            if (i < lines.size) i++
             out += MdBlock.Code(lang, code.toString().trimEnd('\n'))
             continue
         }
@@ -87,8 +115,14 @@ private fun parseMarkdown(src: String): List<MdBlock> {
             i++
             continue
         }
+        if (DIVIDER_REGEX.matches(line)) {
+            flushPara()
+            out += MdBlock.Divider
+            i++
+            continue
+        }
         // 表格：| a | b |  +  |---| 分隔行 + 数据行
-        if (line.trimStart().startsWith("|")) {
+        if (trimmedStart.startsWith("|")) {
             val raw = ArrayList<String>()
             var j = i
             while (j < lines.size && lines[j].trimStart().startsWith("|")) {
@@ -104,11 +138,12 @@ private fun parseMarkdown(src: String): List<MdBlock> {
                 continue
             }
         }
-        if (line.startsWith("> ")) {
+        if (trimmedStart.startsWith(">")) {
             flushPara()
             val q = StringBuilder()
-            while (i < lines.size && lines[i].startsWith("> ")) {
-                q.append(lines[i].removePrefix("> ")).append('\n')
+            while (i < lines.size && lines[i].trimStart().startsWith(">")) {
+                val stripped = lines[i].trimStart().removePrefix(">").removePrefix(" ")
+                q.append(stripped).append('\n')
                 i++
             }
             out += MdBlock.Quote(q.toString().trimEnd())
@@ -121,6 +156,8 @@ private fun parseMarkdown(src: String): List<MdBlock> {
             val items = ArrayList<String>()
             while (i < lines.size) {
                 val m = BULLET_REGEX.find(lines[i]) ?: break
+                val itemOrdered = m.groupValues[1].first().isDigit()
+                if (itemOrdered != ordered) break
                 items += m.groupValues[2]
                 i++
             }
@@ -142,58 +179,144 @@ private fun parseMarkdown(src: String): List<MdBlock> {
 private fun splitTableRow(line: String): List<String> =
     line.trim().trimEnd('|').removePrefix("|").split('|').map { it.trim() }
 
+/**
+ * 流式切分：找出位于未闭合围栏代码块之外的最后一个 `\n\n` 边界。
+ * 返回 `(已稳定前缀, 正在吐字的尾部)`，让流式期间只按 O(1) 渲染尾部，避免每 token O(n²) 重跑全文正则。
+ */
+private fun splitStreamingMarkdown(text: String): Pair<String, String> {
+    if (text.length < 160) return "" to text
+    var inFence = false
+    var lastSafeSplit = -1
+    var pos = 0
+    val len = text.length
+    while (pos < len) {
+        val nl = text.indexOf('\n', pos)
+        val lineEnd = if (nl == -1) len else nl
+        val line = text.substring(pos, lineEnd)
+        if (line.trimStart().startsWith("```")) {
+            inFence = !inFence
+        } else if (!inFence && line.isBlank() && pos > 0) {
+            lastSafeSplit = if (nl == -1) len else nl + 1
+        }
+        if (nl == -1) break
+        pos = nl + 1
+    }
+    if (lastSafeSplit <= 0 || lastSafeSplit >= len) return "" to text
+    return text.substring(0, lastSafeSplit).trimEnd() to text.substring(lastSafeSplit)
+}
+
 @Composable
 fun MarkdownText(
     text: String,
     modifier: Modifier = Modifier,
     style: TextStyle = MaterialTheme.typography.bodyLarge,
     color: Color = DshTheme2.colors.text,
+    streaming: Boolean = false,
 ) {
-    val blocks = remember(text) { parseMarkdown(text) }
+    val split = if (streaming) splitStreamingMarkdown(text) else (text to "")
+    val stableText = split.first
+    val tailText = split.second
+    val blocks = remember(stableText) { if (stableText.isEmpty()) emptyList() else parseMarkdown(stableText) }
     val c = DshTheme2.colors
-    // H6（docs/182）：选区容器上提到整条消息的**整列**，而不是每段各一个。
-    // Compose 以最内层 SelectionContainer 为选区边界，段内各包一层会导致「只能选一段、
-    // 往下拖不动」。这里包住所有块（段落/标题/列表/引用/代码/表格），同一消息内可连续选；
-    // 不跨消息（LazyColumn item 边界），避免和滚动/复用打架。
+    val bodyStyle = remember(style) {
+        style.copy(
+            fontSize = 15.5.sp,
+            lineHeight = 24.5.sp,
+            letterSpacing = 0.1.sp,
+        )
+    }
+    // H6（docs/182）：选区容器上提到整条消息的整列，同一消息内可连续跨段选区。
     SelectionContainer {
         Column(modifier, verticalArrangement = Arrangement.spacedBy(10.dp)) {
-            blocks.forEach { block ->
+            blocks.forEachIndexed { idx, block ->
                 when (block) {
-                    is MdBlock.Paragraph -> InlineText(block.text, style, color)
+                    is MdBlock.Paragraph -> InlineText(block.text, bodyStyle, color)
                     is MdBlock.Heading -> {
-                        val size = when (block.level) {
-                            1 -> 24.sp
-                            2 -> 21.sp
-                            3 -> 19.sp
-                            else -> 17.sp
+                        val (size, weight) = when (block.level) {
+                            1 -> 20.sp to FontWeight.Bold
+                            2 -> 18.sp to FontWeight.Bold
+                            3 -> 16.5.sp to FontWeight.SemiBold
+                            else -> 15.5.sp to FontWeight.SemiBold
                         }
+                        val topPad = if (idx == 0) 0.dp else if (block.level <= 2) 8.dp else 4.dp
                         InlineText(
                             block.text,
-                            style.copy(fontSize = size, fontWeight = FontWeight.SemiBold, lineHeight = (size.value * 1.35f).sp),
+                            bodyStyle.copy(
+                                fontSize = size,
+                                fontWeight = weight,
+                                lineHeight = (size.value * 1.4f).sp,
+                            ),
                             color,
+                            modifier = Modifier.padding(top = topPad),
                         )
                     }
                     is MdBlock.Code -> CodeBlock(block.lang, block.code)
-                    is MdBlock.Bullets -> Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    is MdBlock.Bullets -> Column(
+                        modifier = Modifier.padding(vertical = 1.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
                         block.items.forEachIndexed { index, item ->
-                            Row {
-                                Text(
-                                    if (block.ordered) "${index + 1}." else "•",
-                                    style = style,
-                                    color = c.faint,
-                                    modifier = Modifier.width(22.dp),
-                                )
-                                InlineText(item, style, color, Modifier.weight(1f))
+                            Row(Modifier.fillMaxWidth()) {
+                                if (block.ordered) {
+                                    Text(
+                                        "${index + 1}.",
+                                        style = bodyStyle.copy(fontWeight = FontWeight.Medium),
+                                        color = c.brand.copy(alpha = 0.85f),
+                                        modifier = Modifier.width(26.dp),
+                                    )
+                                } else {
+                                    Box(
+                                        Modifier.width(18.dp).padding(top = 10.dp),
+                                        contentAlignment = Alignment.TopCenter,
+                                    ) {
+                                        Box(
+                                            Modifier
+                                                .size(5.dp)
+                                                .clip(RoundedCornerShape(50))
+                                                .background(c.brand.copy(alpha = 0.65f)),
+                                        )
+                                    }
+                                }
+                                InlineText(item, bodyStyle, color, Modifier.weight(1f))
                             }
                         }
                     }
-                    is MdBlock.Quote -> Row {
-                        Box(Modifier.width(3.dp).height(46.dp).clip(RoundedCornerShape(2.dp)).background(c.line))
-                        Spacer(Modifier.width(10.dp))
-                        InlineText(block.text, style, c.sub, Modifier.weight(1f))
+                    is MdBlock.Quote -> {
+                        val quoteBg = if (c.isDark) Color(0xFF152033).copy(alpha = 0.72f) else c.surfaceAlt.copy(alpha = 0.65f)
+                        Row(
+                            Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(10.dp))
+                                .background(quoteBg)
+                                .height(IntrinsicSize.Min),
+                        ) {
+                            Box(
+                                Modifier
+                                    .width(3.5.dp)
+                                    .fillMaxHeight()
+                                    .background(c.brand.copy(alpha = 0.72f)),
+                            )
+                            Box(Modifier.weight(1f).padding(horizontal = 12.dp, vertical = 9.dp)) {
+                                InlineText(
+                                    block.text,
+                                    bodyStyle.copy(fontSize = 14.5.sp, lineHeight = 22.5.sp),
+                                    c.sub,
+                                )
+                            }
+                        }
                     }
                     is MdBlock.Table -> TableBlock(block.header, block.rows, c)
+                    MdBlock.Divider -> Box(
+                        Modifier
+                            .fillMaxWidth()
+                            .padding(vertical = 4.dp)
+                            .height(1.dp)
+                            .background(c.line2),
+                    )
                 }
+            }
+            if (tailText.isNotEmpty()) {
+                Text(text = tailText, style = bodyStyle, color = color)
             }
         }
     }
@@ -202,34 +325,59 @@ fun MarkdownText(
 @Composable
 private fun TableBlock(header: List<String>, rows: List<List<String>>, c: xin.dshaa.ui.design.theme.DshColors) {
     val columns = maxOf(header.size, rows.maxOfOrNull { it.size } ?: 0).coerceAtLeast(1)
-    Column(
+    val wide = columns > 3
+    val surfaceBg = if (c.isDark) Color(0xFF101725) else Color(0xFFF6F8FC)
+    val headerBg = if (c.isDark) Color(0xFF172236) else Color(0xFFECF1F8)
+    val zebraBg = if (c.isDark) Color(0xFF131C2D) else Color(0xFFF0F4FA)
+    Box(
         Modifier
             .fillMaxWidth()
-            .clip(RoundedCornerShape(10.dp))
-            .background(if (c.isDark) Color(0xFF101725) else Color(0xFFF7F9FC))
-            .padding(vertical = 6.dp),
+            .clip(RoundedCornerShape(12.dp))
+            .border(1.dp, c.line2, RoundedCornerShape(12.dp))
+            .background(surfaceBg)
+            .then(if (wide) Modifier.horizontalScroll(rememberScrollState()) else Modifier),
     ) {
-        Row(Modifier.fillMaxWidth().padding(horizontal = 10.dp, vertical = 4.dp)) {
-            for (col in 0 until columns) {
-                Text(
-                    header.getOrElse(col) { "" },
-                    style = MaterialTheme.typography.bodySmall,
-                    fontWeight = FontWeight.SemiBold,
-                    color = c.text,
-                    modifier = Modifier.weight(1f).padding(end = 6.dp),
-                )
-            }
-        }
-        Box(Modifier.fillMaxWidth().height(1.dp).background(c.line2))
-        rows.forEach { row ->
-            Row(Modifier.fillMaxWidth().padding(horizontal = 10.dp, vertical = 4.dp)) {
+        Column(if (wide) Modifier else Modifier.fillMaxWidth()) {
+            Row(
+                Modifier
+                    .then(if (wide) Modifier else Modifier.fillMaxWidth())
+                    .background(headerBg)
+                    .padding(horizontal = 10.dp, vertical = 8.dp),
+            ) {
                 for (col in 0 until columns) {
                     Text(
-                        row.getOrElse(col) { "" },
+                        header.getOrElse(col) { "" },
                         style = MaterialTheme.typography.bodySmall,
-                        color = c.sub,
-                        modifier = Modifier.weight(1f).padding(end = 6.dp),
+                        fontWeight = FontWeight.SemiBold,
+                        color = c.text,
+                        modifier = if (wide) {
+                            Modifier.widthIn(min = 96.dp, max = 180.dp).padding(end = 10.dp)
+                        } else {
+                            Modifier.weight(1f).padding(end = 6.dp)
+                        },
                     )
+                }
+            }
+            Box(Modifier.fillMaxWidth().height(1.dp).background(c.line2))
+            rows.forEachIndexed { rowIdx, row ->
+                Row(
+                    Modifier
+                        .then(if (wide) Modifier else Modifier.fillMaxWidth())
+                        .background(if (rowIdx % 2 == 1) zebraBg else Color.Transparent)
+                        .padding(horizontal = 10.dp, vertical = 7.dp),
+                ) {
+                    for (col in 0 until columns) {
+                        Text(
+                            row.getOrElse(col) { "" },
+                            style = MaterialTheme.typography.bodySmall,
+                            color = c.sub,
+                            modifier = if (wide) {
+                                Modifier.widthIn(min = 96.dp, max = 180.dp).padding(end = 10.dp)
+                            } else {
+                                Modifier.weight(1f).padding(end = 6.dp)
+                            },
+                        )
+                    }
                 }
             }
         }
@@ -239,38 +387,76 @@ private fun TableBlock(header: List<String>, rows: List<List<String>>, c: xin.ds
 @Composable
 private fun CodeBlock(lang: String, code: String) {
     val c = DshTheme2.colors
+    val clipboard = LocalClipboardManager.current
+    var copied by remember(code) { mutableStateOf(false) }
+    LaunchedEffect(copied) {
+        if (copied) {
+            delay(1_800)
+            copied = false
+        }
+    }
+    val containerBg = if (c.isDark) Color(0xFF0C121E) else Color(0xFF1B202A)
+    val headerBg = if (c.isDark) Color(0xFF131C2D) else Color(0xFF232A36)
     Column(
         Modifier
             .fillMaxWidth()
             .clip(RoundedCornerShape(12.dp))
-            .background(if (c.isDark) Color(0xFF0D131E) else Color(0xFF1B1F27)),
+            .background(containerBg),
     ) {
-        if (lang.isNotBlank()) {
+        Row(
+            Modifier
+                .fillMaxWidth()
+                .background(headerBg)
+                .padding(start = 12.dp, end = 6.dp, top = 5.dp, bottom = 5.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
             Text(
-                lang,
+                lang.ifBlank { "code" },
                 style = MaterialTheme.typography.labelSmall,
-                color = Color(0xFF8FA0BC),
-                modifier = Modifier.padding(start = 14.dp, top = 8.dp),
+                fontFamily = FontFamily.Monospace,
+                color = Color(0xFF9AB0CE),
+                modifier = Modifier.weight(1f),
             )
+            Row(
+                Modifier
+                    .clip(RoundedCornerShape(8.dp))
+                    .clickable(role = Role.Button) {
+                        clipboard.setText(AnnotatedString(code))
+                        copied = true
+                    }
+                    .padding(horizontal = 8.dp, vertical = 4.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(4.dp),
+            ) {
+                Icon(
+                    if (copied) Icons.Rounded.Check else Icons.Rounded.ContentCopy,
+                    contentDescription = if (copied) "已复制" else "复制代码",
+                    tint = if (copied) Color(0xFF6EE7B7) else Color(0xFF9AB0CE),
+                    modifier = Modifier.size(13.dp),
+                )
+                Text(
+                    if (copied) "已复制" else "复制",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = if (copied) Color(0xFF6EE7B7) else Color(0xFFB8C7DC),
+                )
+            }
         }
-        // H6（docs/182）：这里不再套 SelectionContainer——最内层容器会切断跨段选区，
-        // 整条消息的选区容器由 MarkdownText 外层统一提供。
         Text(
             code,
             style = MaterialTheme.typography.bodySmall.copy(
                 fontFamily = FontFamily.Monospace,
                 fontSize = 13.sp,
-                lineHeight = 19.sp,
+                lineHeight = 20.sp,
             ),
-            color = Color(0xFFD7E2F3),
+            color = Color(0xFFDCE6F7),
             modifier = Modifier
                 .horizontalScroll(rememberScrollState())
-                .padding(horizontal = 14.dp, vertical = 10.dp),
+                .padding(horizontal = 14.dp, vertical = 11.dp),
         )
     }
 }
 
-/** 行内：**粗体**、`代码`、*斜体*。 */
+/** 行内：**粗体**、`代码`、*斜体*、~~删除线~~、[链接](url)。 */
 @Composable
 private fun InlineText(
     text: String,
@@ -279,8 +465,6 @@ private fun InlineText(
     modifier: Modifier = Modifier,
 ) {
     val c = DshTheme2.colors
-    // H6（docs/182）：**不要**在这里再包 SelectionContainer——Compose 以最内层容器为选区边界，
-    // 段内各包一层会让「一条消息只能选一段、往下拖不动」。整列的外层容器在 MarkdownText 里。
     val parsed = remember(text, color, c.isDark, c.brandBright) {
         annotated(text, color, c)
     }
@@ -313,14 +497,28 @@ private fun annotated(text: String, color: Color, c: xin.dshaa.ui.design.theme.D
                         i = end + 2
                     }
                 }
+                text.startsWith("~~", i) -> {
+                    val end = text.indexOf("~~", i + 2)
+                    if (end < 0) {
+                        append(text.substring(i)); i = text.length
+                    } else {
+                        withStyle(SpanStyle(textDecoration = TextDecoration.LineThrough, color = c.sub)) {
+                            append(text.substring(i + 2, end))
+                        }
+                        i = end + 2
+                    }
+                }
                 nextLink != null && nextLink.range.first == i -> {
-                    // [label](url)：Compose 1.7 的 LinkAnnotation，点按由 Text 自己处理
                     val url = nextLink.groupValues[2]
                     withLink(
                         androidx.compose.ui.text.LinkAnnotation.Url(
                             url = url,
                             styles = androidx.compose.ui.text.TextLinkStyles(
-                                style = SpanStyle(color = c.brandBright, fontWeight = FontWeight.Medium),
+                                style = SpanStyle(
+                                    color = c.brandBright,
+                                    fontWeight = FontWeight.Medium,
+                                    textDecoration = TextDecoration.Underline,
+                                ),
                             ),
                         ),
                     ) { append(nextLink.groupValues[1]) }
@@ -334,10 +532,22 @@ private fun annotated(text: String, color: Color, c: xin.dshaa.ui.design.theme.D
                         withStyle(
                             SpanStyle(
                                 fontFamily = FontFamily.Monospace,
-                                background = if (c.isDark) Color(0xFF1C2637) else Color(0xFFEDF1F7),
-                                color = color,
+                                fontSize = 13.5.sp,
+                                background = if (c.isDark) Color(0xFF1D2940) else Color(0xFFEAF0F8),
+                                color = if (c.isDark) Color(0xFFBFD7FF) else Color(0xFF1E3A5F),
                             ),
                         ) {
+                            append("\u2009" + text.substring(i + 1, end) + "\u2009")
+                        }
+                        i = end + 1
+                    }
+                }
+                text[i] == '*' && !text.startsWith("**", i) && i + 1 < text.length && text[i + 1] != ' ' -> {
+                    val end = text.indexOf('*', i + 1)
+                    if (end <= i + 1 || text[end - 1] == ' ') {
+                        append('*'); i += 1
+                    } else {
+                        withStyle(SpanStyle(fontStyle = FontStyle.Italic)) {
                             append(text.substring(i + 1, end))
                         }
                         i = end + 1
@@ -345,11 +555,15 @@ private fun annotated(text: String, color: Color, c: xin.dshaa.ui.design.theme.D
                 }
                 else -> {
                     val boldIdx = text.indexOf("**", i + 1)
+                    val strikeIdx = text.indexOf("~~", i + 1)
                     val codeIdx = text.indexOf('`', i + 1)
+                    val italicIdx = text.indexOf('*', i + 1)
                     val linkIdx = if (nextLink != null && nextLink.range.first > i) nextLink.range.first else -1
                     var next = text.length
                     if (boldIdx > i && boldIdx < next) next = boldIdx
+                    if (strikeIdx > i && strikeIdx < next) next = strikeIdx
                     if (codeIdx > i && codeIdx < next) next = codeIdx
+                    if (italicIdx > i && italicIdx < next) next = italicIdx
                     if (linkIdx > i && linkIdx < next) next = linkIdx
                     append(text.substring(i, next))
                     i = next

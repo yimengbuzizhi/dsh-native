@@ -91,6 +91,19 @@ object BigFish {
     private var lastOwner: Any? = NOBODY
     private var lastState: FishState? = null
 
+    /** ViewModel 销毁时清空全部会话快照引用，防止进程级单例永久持有已销毁的 ChatSessionState。 */
+    fun clearAll() {
+        synchronized(lock) {
+            owners.clear()
+            turnTokens.clear()
+            foreground = null
+            anonymousTokens = 0
+            lastOwner = NOBODY
+            lastState = null
+            _state.value = FishSnapshot()
+        }
+    }
+
     /** 工具名 → 活动类型；正则顺序逐字照搬 reducer 的 `toolActivity()`。 */
     fun activityOf(tool: String): String {
         val value = tool.lowercase()

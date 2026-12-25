@@ -137,18 +137,39 @@ class UbuntuDocumentsProvider : DocumentsProvider() {
         return ParcelFileDescriptor.open(file, accessMode)
     }
     
+    private fun requireSafeDisplayName(displayName: String): String {
+        val clean = displayName.trim()
+        if (clean.isEmpty() || clean == "." || clean == ".." ||
+            clean.contains('/') || clean.contains('\\') || clean.contains('\u0000')
+        ) {
+            throw SecurityException("Invalid displayName: $displayName")
+        }
+        return clean
+    }
+
+    private fun requireInsideRoot(file: File): File {
+        val rootCanonical = ubuntuRoot.canonicalFile
+        val canonical = file.canonicalFile
+        val prefix = rootCanonical.path + File.separator
+        if (canonical.path != rootCanonical.path && !canonical.path.startsWith(prefix)) {
+            throw SecurityException("Path escapes ubuntuRoot: ${file.path}")
+        }
+        return canonical
+    }
+
     override fun createDocument(
         parentDocumentId: String,
         mimeType: String,
         displayName: String
     ): String? {
-        val parent = getFileForDocId(parentDocumentId)
+        val parent = requireInsideRoot(getFileForDocId(parentDocumentId))
         
         if (!parent.isDirectory) {
             throw IllegalArgumentException("Parent is not a directory")
         }
         
-        val file = File(parent, displayName)
+        val safeName = requireSafeDisplayName(displayName)
+        val file = requireInsideRoot(File(parent, safeName))
         
         try {
             if (DocumentsContract.Document.MIME_TYPE_DIR == mimeType) {
@@ -169,7 +190,7 @@ class UbuntuDocumentsProvider : DocumentsProvider() {
     }
     
     override fun deleteDocument(documentId: String) {
-        val file = getFileForDocId(documentId)
+        val file = requireInsideRoot(getFileForDocId(documentId))
         
         if (!file.exists()) {
             throw FileNotFoundException("File not found: ${file.absolutePath}")
@@ -181,8 +202,9 @@ class UbuntuDocumentsProvider : DocumentsProvider() {
     }
     
     override fun renameDocument(documentId: String, displayName: String): String? {
-        val sourceFile = getFileForDocId(documentId)
-        val destFile = File(sourceFile.parentFile, displayName)
+        val sourceFile = requireInsideRoot(getFileForDocId(documentId))
+        val safeName = requireSafeDisplayName(displayName)
+        val destFile = requireInsideRoot(File(sourceFile.parentFile, safeName))
         
         if (!sourceFile.renameTo(destFile)) {
             throw IllegalStateException("Failed to rename file")
@@ -196,7 +218,9 @@ class UbuntuDocumentsProvider : DocumentsProvider() {
         val child = getFileForDocId(documentId)
         
         return try {
-            child.canonicalPath.startsWith(parent.canonicalPath)
+            val parentPath = parent.canonicalPath
+            val childPath = child.canonicalPath
+            childPath == parentPath || childPath.startsWith(parentPath + File.separator)
         } catch (e: Exception) {
             Log.e(TAG, "Error checking child document", e)
             false

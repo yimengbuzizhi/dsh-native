@@ -430,7 +430,7 @@ fun ChatComposer(
                 Modifier.fillMaxWidth().padding(bottom = 6.dp),
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
             ) {
-                items(state.pendingImages) { pending ->
+                items(state.pendingImages, key = { it.ref.attachmentId }) { pending ->
                     PendingImageChip(pending, onRemove = { onRemovePendingImage(pending.ref.attachmentId) })
                 }
                 item {
@@ -454,7 +454,7 @@ fun ChatComposer(
                 Modifier.fillMaxWidth().padding(bottom = 6.dp),
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
             ) {
-                items(state.pendingFiles) { file ->
+                items(state.pendingFiles, key = { it.name }) { file ->
                     PendingFileChip(file, onRemove = { onRemovePendingFile(file.name) })
                 }
             }

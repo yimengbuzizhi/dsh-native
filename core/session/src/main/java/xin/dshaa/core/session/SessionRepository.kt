@@ -141,9 +141,12 @@ class SessionRepository(val root: File) {
             delegationDepth = delegationDepth,
         )
         val file = sessionFile(dir)
-        FileOutputStream(file, false).use { out ->
+        val tmp = File(dir, "${file.name}.tmp")
+        FileOutputStream(tmp, false).use { out ->
             out.write(ZstdFrames.compressFrame(decoder.encodeHeader(header) + "\n"))
+            out.fd.sync()
         }
+        moveAtomically(tmp, file)
         return SessionSession(file, header, emptyList())
     }
 
@@ -222,9 +225,21 @@ class SessionRepository(val root: File) {
             .sortedByDescending { it.deletedAt }
     }
 
+    private fun resolveTrashedEntry(dirName: String): File? {
+        if (dirName.isBlank() || dirName == "." || dirName == ".." ||
+            dirName.contains('/') || dirName.contains('\\') || dirName.contains('\u0000')
+        ) {
+            return null
+        }
+        val trashRoot = File(root, TRASH_DIR).canonicalFile
+        val entry = File(trashRoot, dirName).canonicalFile
+        if (entry.parentFile != trashRoot) return null
+        return entry
+    }
+
     /** 恢复一条回收站会话：按会话头里的 cwd 放回原工作区目录（目标已存在则失败，不覆盖）。 */
     fun restoreTrashed(dirName: String): Boolean {
-        val entry = File(root, "$TRASH_DIR/$dirName")
+        val entry = resolveTrashedEntry(dirName) ?: return false
         if (!entry.isDirectory) return false
         val file = sessionFile(entry)
         val header = if (file.isFile) {
@@ -240,7 +255,7 @@ class SessionRepository(val root: File) {
 
     /** **彻底删除**一条回收站会话（真删目录，不进回收站）。 */
     fun purgeTrashed(dirName: String): Boolean {
-        val entry = File(root, "$TRASH_DIR/$dirName")
+        val entry = resolveTrashedEntry(dirName) ?: return false
         if (!entry.isDirectory) return false
         return runCatching { entry.deleteRecursively() }.getOrDefault(false)
     }
@@ -310,7 +325,8 @@ class SessionRepository(val root: File) {
         val header = decoded.header.copy(id = newId, createdAt = now)
         val dir = File(File(root, WorkspaceSlug.of(header.cwd)), newId).apply { mkdirs() }
         val target = sessionFile(dir)
-        FileOutputStream(target, false).use { out ->
+        val tmp = File(dir, "${target.name}.tmp")
+        FileOutputStream(tmp, false).use { out ->
             out.write(ZstdFrames.compressFrame(decoder.encodeHeader(header) + "\n"))
             prefix.forEach { event ->
                 val line = decoder.encodeEvent(
@@ -321,10 +337,29 @@ class SessionRepository(val root: File) {
                 )
                 out.write(ZstdFrames.compressFrame(line + "\n"))
             }
+            out.fd.sync()
         }
+        moveAtomically(tmp, target)
         val session = SessionSession(target, header, prefix)
         if (!title.isNullOrBlank()) session.appendTitle(title.take(80))
         return session
+    }
+
+    private fun moveAtomically(tmp: File, target: File) {
+        try {
+            java.nio.file.Files.move(
+                tmp.toPath(),
+                target.toPath(),
+                java.nio.file.StandardCopyOption.ATOMIC_MOVE,
+                java.nio.file.StandardCopyOption.REPLACE_EXISTING,
+            )
+        } catch (_: Throwable) {
+            java.nio.file.Files.move(
+                tmp.toPath(),
+                target.toPath(),
+                java.nio.file.StandardCopyOption.REPLACE_EXISTING,
+            )
+        }
     }
 
     private fun sessionFile(dir: File) = File(dir, "session.v4.jsonl.zstd")
@@ -447,6 +482,7 @@ open class SessionSession(
         /** M87-E：宿主补写的可信事件（拒绝后的错误 tool_result）绕过写入钩子，避免二次拒绝。 */
         trusted: Boolean = false,
     ): Long {
+        check(!readOnly) { "只读会话不可写入" }
         if (!trusted) {
             val sourceKind = ((data["source"] as? JsonObject)?.get("kind") as? JsonPrimitive)?.contentOrNull
             val decision = SessionWriteHooks.check(

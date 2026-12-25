@@ -71,6 +71,7 @@ import androidx.compose.material.icons.rounded.Build
 import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.Close
+import androidx.compose.material.icons.rounded.ContentCopy
 import androidx.compose.material.icons.rounded.ErrorOutline
 import androidx.compose.material.icons.rounded.AttachFile
 import androidx.compose.material.icons.rounded.ExpandLess
@@ -668,7 +669,7 @@ fun ChatScreen(
         ) {
             if (searching) {
                 Box(
-                    Modifier.size(40.dp).clip(CircleShape).clickable { searching = false },
+                    Modifier.size(48.dp).clip(CircleShape).clickable(role = androidx.compose.ui.semantics.Role.Button) { searching = false },
                     contentAlignment = Alignment.Center,
                 ) {
                     Icon(Icons.Rounded.Close, "关闭搜索", tint = c.text, modifier = Modifier.size(21.dp))
@@ -694,7 +695,7 @@ fun ChatScreen(
                     )
                 }
                 Box(
-                    Modifier.size(36.dp).clip(CircleShape).clickable {
+                    Modifier.size(44.dp).clip(CircleShape).clickable(role = androidx.compose.ui.semantics.Role.Button) {
                         if (matches.isNotEmpty()) matchIndex = (safeMatchIndex - 1 + matches.size) % matches.size
                     },
                     contentAlignment = Alignment.Center,
@@ -702,7 +703,7 @@ fun ChatScreen(
                     Icon(Icons.Rounded.KeyboardArrowUp, "上一处", tint = if (matches.isEmpty()) c.faint else c.sub, modifier = Modifier.size(20.dp))
                 }
                 Box(
-                    Modifier.size(36.dp).clip(CircleShape).clickable {
+                    Modifier.size(44.dp).clip(CircleShape).clickable(role = androidx.compose.ui.semantics.Role.Button) {
                         if (matches.isNotEmpty()) matchIndex = (safeMatchIndex + 1) % matches.size
                     },
                     contentAlignment = Alignment.Center,
@@ -712,13 +713,13 @@ fun ChatScreen(
             } else {
                 if (menuVisible) {
                     Box(
-                        Modifier.size(40.dp).clip(CircleShape).clickable { onOpenDrawer() },
+                        Modifier.size(48.dp).clip(CircleShape).clickable(role = androidx.compose.ui.semantics.Role.Button) { onOpenDrawer() },
                         contentAlignment = Alignment.Center,
                     ) {
                         Icon(Icons.Rounded.Menu, "打开侧边栏", tint = c.text, modifier = Modifier.size(23.dp))
                     }
                 }
-                Column(Modifier.weight(1f)) {
+                Column(Modifier.weight(1f).padding(horizontal = 4.dp)) {
                     Text(
                         state.title,
                         style = MaterialTheme.typography.titleMedium,
@@ -732,24 +733,26 @@ fun ChatScreen(
                         else listOf(assistantName.ifBlank { "DSH" }, state.model).filter { it.isNotBlank() }.joinToString(" · "),
                         style = MaterialTheme.typography.labelSmall,
                         color = c.faint,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
                     )
                 }
                 if (capabilities.workspace && pageEnabled(BuiltinPageIds.Workspace)) {
                     Box(
-                        Modifier.size(40.dp).clip(CircleShape).clickable { onOpenWorkspace() },
+                        Modifier.size(46.dp).clip(CircleShape).clickable(role = androidx.compose.ui.semantics.Role.Button) { onOpenWorkspace() },
                         contentAlignment = Alignment.Center,
                     ) {
                         Icon(Icons.Rounded.Folder, "工作区", tint = c.sub, modifier = Modifier.size(21.dp))
                     }
                 }
                 Box(
-                    Modifier.size(40.dp).clip(CircleShape).clickable { onNewChat() },
+                    Modifier.size(46.dp).clip(CircleShape).clickable(role = androidx.compose.ui.semantics.Role.Button) { onNewChat() },
                     contentAlignment = Alignment.Center,
                 ) {
                     Icon(Icons.Rounded.AddComment, "新对话", tint = c.sub, modifier = Modifier.size(21.dp))
                 }
                 Box(
-                    Modifier.size(40.dp).clip(CircleShape).clickable { searching = true },
+                    Modifier.size(46.dp).clip(CircleShape).clickable(role = androidx.compose.ui.semantics.Role.Button) { searching = true },
                     contentAlignment = Alignment.Center,
                 ) {
                     Icon(Icons.Rounded.Search, "搜索会话", tint = c.sub, modifier = Modifier.size(21.dp))
@@ -969,17 +972,16 @@ fun ChatScreen(
                         }
                     }
                     if (liquid) {
-                        // 「回到底部」是**胶囊**（不是 38dp 圆钮）：之前误把顶栏的
-                        // padding(12,12,6) 注入到了 .size(38.dp) 上，净宽只剩 14dp。
+                        // 右下角紧凑胶囊，避免居中遮挡用户正在阅读的正文行。
                         Box(
                             Modifier
-                                .align(Alignment.BottomCenter)
-                                .padding(bottom = 12.dp)
+                                .align(Alignment.BottomEnd)
+                                .padding(end = 14.dp, bottom = 12.dp)
                                 .heightIn(min = 38.dp)
                                 .clip(RoundedCornerShape(LiquidRadius.pill))
                                 .liquidGlass(shape = RoundedCornerShape(LiquidRadius.pill), level = LiquidLevel.Panel)
-                                .clickable(onClick = scrollToBottom)
-                                .padding(horizontal = 16.dp),
+                                .clickable(role = androidx.compose.ui.semantics.Role.Button, onClick = scrollToBottom)
+                                .padding(horizontal = 14.dp),
                             contentAlignment = Alignment.Center,
                         ) {
                             Row(verticalAlignment = Alignment.CenterVertically) {
@@ -989,25 +991,24 @@ fun ChatScreen(
                                     tint = c.brand,
                                     modifier = Modifier.size(18.dp),
                                 )
-                                Spacer(Modifier.width(5.dp))
+                                Spacer(Modifier.width(4.dp))
                                 Text(
                                     "回到底部",
                                     style = MaterialTheme.typography.labelMedium,
-                                    fontSize = 12.5.sp,
+                                    fontSize = 12.sp,
                                     color = c.sub,
                                 )
                             }
                         }
                     } else {
-                        // 0.3.5：38dp 实底圆钮，只有箭头
                         Box(
                             Modifier
-                                .align(Alignment.BottomCenter)
-                                .padding(bottom = 12.dp)
-                                .size(38.dp)
+                                .align(Alignment.BottomEnd)
+                                .padding(end = 14.dp, bottom = 12.dp)
+                                .size(40.dp)
                                 .clip(CircleShape)
                                 .background(c.surface)
-                                .clickable(onClick = scrollToBottom),
+                                .clickable(role = androidx.compose.ui.semantics.Role.Button, onClick = scrollToBottom),
                             contentAlignment = Alignment.Center,
                         ) {
                             Icon(Icons.Rounded.ExpandMore, "回到底部", tint = c.brand, modifier = Modifier.size(20.dp))
@@ -2354,27 +2355,36 @@ private sealed interface ChatRow {
     data class User(val message: ChatMessage) : ChatRow
     data class Assistant(val messages: List<ChatMessage>) : ChatRow
 
-    /** 跨天分隔（Rikka 的「今天 / 昨天 / 7月3日」样式）。 */
-    data class Day(val label: String) : ChatRow
+    /** 跨天分隔（Rikka 的「今天 / 昨天 / 7月3日」样式）；带唯一 key 防非单调时间戳触发 LazyColumn 重复 key 崩溃。 */
+    data class Day(val label: String, val key: String) : ChatRow
 }
 
 /** 连续的多条 assistant 消息合成一个「回合」，只画一次头像/名字（Operit 的 step 分组）。 */
 private fun buildRows(messages: List<ChatMessage>): List<ChatRow> {
-    val out = ArrayList<ChatRow>()
+    val out = ArrayList<ChatRow>(messages.size + 4)
+    val zone = java.time.ZoneId.systemDefault()
+    val today = java.time.LocalDate.now(zone)
+    val yesterday = today.minusDays(1)
     var i = 0
-    var lastDay = ""
+    var lastDay = Long.MIN_VALUE
     while (i < messages.size) {
         val message = messages[i]
-        val day = dayKey(message.createdAt)
+        val day = epochDay(message.createdAt, zone)
         if (day != lastDay) {
-            out += ChatRow.Day(dayLabel(message.createdAt))
+            val label = dayLabel(day, today, yesterday)
+            if (label.isNotEmpty()) {
+                out += ChatRow.Day(
+                    label = label,
+                    key = "$day:${message.id}",
+                )
+            }
             lastDay = day
         }
         if (message.role == MessageRole.ASSISTANT) {
             val group = ArrayList<ChatMessage>()
             while (i < messages.size && messages[i].role == MessageRole.ASSISTANT) {
                 // 同一「回合」跨天时也要断开：先收口当前组，下一轮循环会插分隔条
-                if (group.isNotEmpty() && dayKey(messages[i].createdAt) != day) break
+                if (group.isNotEmpty() && epochDay(messages[i].createdAt, zone) != day) break
                 group += messages[i]
                 i++
             }
@@ -2387,42 +2397,29 @@ private fun buildRows(messages: List<ChatMessage>): List<ChatRow> {
     return out
 }
 
-/** 天的稳定 key（年月日）。 */
-private fun dayKey(ms: Long): String {
-    if (ms <= 0) return ""
-    val cal = java.util.Calendar.getInstance().apply { timeInMillis = ms }
-    return "${cal.get(java.util.Calendar.YEAR)}-${cal.get(java.util.Calendar.DAY_OF_YEAR)}"
+/** 天的稳定整数键（零 Calendar 分配）。 */
+private fun epochDay(ms: Long, zone: java.time.ZoneId): Long {
+    if (ms <= 0L) return Long.MIN_VALUE + 1
+    return java.time.Instant.ofEpochMilli(ms).atZone(zone).toLocalDate().toEpochDay()
 }
 
 /** 分隔条文案：今天 / 昨天 / M月d日（跨年带年份）。 */
-private fun dayLabel(ms: Long): String {
-    if (ms <= 0) return ""
-    val cal = java.util.Calendar.getInstance().apply { timeInMillis = ms }
-    val now = java.util.Calendar.getInstance()
-    val startOfToday = (now.clone() as java.util.Calendar).apply {
-        set(java.util.Calendar.HOUR_OF_DAY, 0)
-        set(java.util.Calendar.MINUTE, 0)
-        set(java.util.Calendar.SECOND, 0)
-        set(java.util.Calendar.MILLISECOND, 0)
-    }
-    val todayStart = startOfToday.timeInMillis
-    val dayLength = 86_400_000L
+private fun dayLabel(day: Long, today: java.time.LocalDate, yesterday: java.time.LocalDate): String {
+    if (day == Long.MIN_VALUE + 1) return ""
+    val date = java.time.LocalDate.ofEpochDay(day)
     return when {
-        cal.timeInMillis >= todayStart -> "今天"
-        cal.timeInMillis >= todayStart - dayLength -> "昨天"
-        cal.get(java.util.Calendar.YEAR) == now.get(java.util.Calendar.YEAR) ->
-            "${cal.get(java.util.Calendar.MONTH) + 1} 月 ${cal.get(java.util.Calendar.DAY_OF_MONTH)} 日"
-        else ->
-            "${cal.get(java.util.Calendar.YEAR)} 年 ${cal.get(java.util.Calendar.MONTH) + 1} 月 " +
-                "${cal.get(java.util.Calendar.DAY_OF_MONTH)} 日"
+        date == today -> "今天"
+        date == yesterday -> "昨天"
+        date.year == today.year -> "${date.monthValue} 月 ${date.dayOfMonth} 日"
+        else -> "${date.year} 年 ${date.monthValue} 月 ${date.dayOfMonth} 日"
     }
 }
 
-/** LazyColumn 的稳定 key：user 行用消息 id，assistant 行用组内第一条消息 id。 */
+/** LazyColumn 的稳定 key：user 行用消息 id，assistant 行用组内第一条消息 id，day 行带首消息 id 保唯一。 */
 private fun rowKey(row: ChatRow): String = when (row) {
     is ChatRow.User -> "u:${row.message.id}"
     is ChatRow.Assistant -> "a:${row.messages.firstOrNull()?.id ?: "empty"}"
-    is ChatRow.Day -> "d:${row.label}"
+    is ChatRow.Day -> "d:${row.key}"
 }
 
 /** 长按复制整条消息（用户气泡 / 助手正文）。 */
@@ -2571,19 +2568,80 @@ private fun InfoLine(label: String, value: String) {
     }
 }
 
-/** 朗读一段文字（Operit 的「朗读消息」；TTS 不申请权限，失败静默）。 */
+/** 当前正在朗读的 TTS 实例：快速连点时先停掉前一个引擎，避免多路叠播与泄漏。 */
+private val activeTtsEngine = java.util.concurrent.atomic.AtomicReference<android.speech.tts.TextToSpeech?>(null)
+
+/** 朗读一段文字（使用 applicationContext 防泄漏 Activity，在 onInit 完成后再 speak 并播完释放）。 */
 private fun speakText(context: android.content.Context, text: String) {
     if (text.isBlank()) return
-    val tts = android.speech.tts.TextToSpeech(context) { status ->
-        if (status == android.speech.tts.TextToSpeech.SUCCESS) {
-            // 回调里拿不到刚创建的实例，交给下面队列的首次 speak 触发即可
+    val appCtx = context.applicationContext
+    val spoken = text.take(4_000)
+    val handler = android.os.Handler(android.os.Looper.getMainLooper())
+    val engineRef = java.util.concurrent.atomic.AtomicReference<android.speech.tts.TextToSpeech?>(null)
+    val pendingInitStatus = java.util.concurrent.atomic.AtomicReference<Int?>(null)
+    val closed = java.util.concurrent.atomic.AtomicBoolean(false)
+
+    lateinit var fallbackShutdown: Runnable
+    fun shutdownEngine(engine: android.speech.tts.TextToSpeech?) {
+        if (!closed.compareAndSet(false, true)) return
+        handler.removeCallbacks(fallbackShutdown)
+        val target = engine ?: engineRef.getAndSet(null)
+        if (target != null) {
+            activeTtsEngine.compareAndSet(target, null)
+            runCatching { target.stop() }
+            runCatching { target.shutdown() }
         }
     }
-    tts.language = java.util.Locale.CHINA
-    tts.setSpeechRate(1.0f)
-    tts.speak(text.take(4_000), android.speech.tts.TextToSpeech.QUEUE_FLUSH, null, "dsh-message")
-    // 让引擎把队列念完再释放；5 分钟后兜底 shutdown，避免持有引擎
-    android.os.Handler(android.os.Looper.getMainLooper()).postDelayed({ runCatching { tts.shutdown() } }, 300_000)
+    fallbackShutdown = Runnable { shutdownEngine(null) }
+
+    fun handleInit(engine: android.speech.tts.TextToSpeech, status: Int) {
+        if (closed.get() || activeTtsEngine.get() !== engine) {
+            shutdownEngine(engine)
+            return
+        }
+        if (status != android.speech.tts.TextToSpeech.SUCCESS) {
+            shutdownEngine(engine)
+            return
+        }
+        engine.language = java.util.Locale.CHINA
+        engine.setSpeechRate(1.0f)
+        engine.setOnUtteranceProgressListener(object : android.speech.tts.UtteranceProgressListener() {
+            override fun onStart(utteranceId: String?) {}
+            override fun onDone(utteranceId: String?) {
+                handler.post { shutdownEngine(engine) }
+            }
+
+            @Deprecated("Deprecated in Java")
+            override fun onError(utteranceId: String?) {
+                handler.post { shutdownEngine(engine) }
+            }
+        })
+        val rc = runCatching {
+            engine.speak(spoken, android.speech.tts.TextToSpeech.QUEUE_FLUSH, null, "dsh-message")
+        }.getOrDefault(android.speech.tts.TextToSpeech.ERROR)
+        if (rc != android.speech.tts.TextToSpeech.SUCCESS) {
+            shutdownEngine(engine)
+        }
+    }
+
+    val engine = android.speech.tts.TextToSpeech(appCtx) { status ->
+        val ready = engineRef.get()
+        if (ready == null) {
+            // 同步回调早于赋值完成：先记录状态，由下方立刻消费
+            pendingInitStatus.set(status)
+        } else {
+            handler.post { handleInit(ready, status) }
+        }
+    }
+    engineRef.set(engine)
+    activeTtsEngine.getAndSet(engine)?.let { prev ->
+        runCatching { prev.stop() }
+        runCatching { prev.shutdown() }
+    }
+    handler.postDelayed(fallbackShutdown, 120_000)
+    pendingInitStatus.getAndSet(null)?.let { earlyStatus ->
+        handler.post { handleInit(engine, earlyStatus) }
+    }
 }
 
 /** 输入条上方的设置芯片（Operit `ClassicChatSettingsBar` 的裁剪版：模型 / 角色 / 计划）。 */
@@ -2831,7 +2889,7 @@ private fun AssistantTurn(
             ),
     ) {
         if (liquid) {
-            // 设计稿 .reply__who：6dp 青点 + 名字，右侧 meta-tag
+            // 助手身份行：状态点 + 角色名 + 右侧状态/时间（去除了生硬英文 "Response"）
             Row(
                 Modifier
                     .fillMaxWidth()
@@ -2841,28 +2899,35 @@ private fun AssistantTurn(
                     },
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                Box(Modifier.size(6.dp).clip(CircleShape).background(c.success))
+                Box(Modifier.size(7.dp).clip(CircleShape).background(if (live) c.brand else c.success))
                 Spacer(Modifier.width(7.dp))
                 Text(
                     assistantName.ifBlank { "DSH" },
-                    style = MaterialTheme.typography.labelSmall,
-                    color = c.sub,
+                    style = MaterialTheme.typography.labelMedium,
+                    fontWeight = FontWeight.SemiBold,
+                    color = c.text,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                 )
-                if (generating && emptyStep) {
-                    Spacer(Modifier.width(8.dp))
-                    Text("生成中…", style = MaterialTheme.typography.labelSmall, color = c.brand)
-                }
                 Spacer(Modifier.weight(1f))
-                Text(
-                    "Response",
-                    style = MaterialTheme.typography.labelSmall,
-                    color = c.faint,
-                )
+                if (live) {
+                    Text(
+                        if (emptyStep) "生成中…" else "输出中",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = c.brand,
+                    )
+                } else {
+                    val stamp = messages.lastOrNull()?.createdAt?.let { formatMessageTime(it) }.orEmpty()
+                    if (stamp.isNotBlank()) {
+                        Text(
+                            stamp,
+                            style = MaterialTheme.typography.labelSmall,
+                            color = c.faint,
+                        )
+                    }
+                }
             }
         } else {
-            // 0.3.5 / Operit Cursor 风：左侧固定 "Response" 小标题，右侧角色名（半透明小字）
             Row(
                 Modifier
                     .fillMaxWidth()
@@ -2874,19 +2939,23 @@ private fun AssistantTurn(
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
-                    Text("Response", style = MaterialTheme.typography.labelSmall, color = c.sub.copy(alpha = 0.7f))
-                    if (generating && emptyStep) {
+                    Text(
+                        assistantName.ifBlank { "DSH" },
+                        style = MaterialTheme.typography.labelMedium,
+                        fontWeight = FontWeight.Medium,
+                        color = c.sub,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                    if (live) {
                         Spacer(Modifier.width(8.dp))
-                        Text("生成中…", style = MaterialTheme.typography.labelSmall, color = c.brand)
+                        Text(if (emptyStep) "生成中…" else "输出中", style = MaterialTheme.typography.labelSmall, color = c.brand)
                     }
                 }
-                Text(
-                    assistantName.ifBlank { "DSH" },
-                    style = MaterialTheme.typography.labelSmall,
-                    color = c.faint,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                )
+                val stamp = messages.lastOrNull()?.createdAt?.let { formatMessageTime(it) }.orEmpty()
+                if (!live && stamp.isNotBlank()) {
+                    Text(stamp, style = MaterialTheme.typography.labelSmall, color = c.faint)
+                }
             }
         }
 
@@ -2936,6 +3005,7 @@ private fun AssistantTurn(
                     text = text,
                     style = MaterialTheme.typography.bodyLarge,
                     color = c.text,
+                    streaming = message.streaming,
                 )
             }
             if (message.error != null) {
@@ -2943,13 +3013,15 @@ private fun AssistantTurn(
                 Text(message.error ?: "", style = MaterialTheme.typography.bodySmall, color = c.danger)
             }
             if (!message.streaming && (text.isNotBlank() || toolCalls.isNotEmpty())) {
-                Spacer(Modifier.height(4.dp))
+                val clipboard = LocalClipboardManager.current
+                val actionCtx = LocalContext.current
+                Spacer(Modifier.height(6.dp))
                 if (liquid) {
-                    // 设计稿 .acts：顶边 1px flat 分隔线，操作项 38dp 高 / 11dp 圆角 / 12.5sp dim / 按下 scale(.94)
+                    // 底部操作条：顶边 1px 柔和分隔线 + 快捷「复制」按钮 + 「更多」按钮
                     Row(
                         Modifier
                             .fillMaxWidth()
-                            .padding(top = 5.dp)
+                            .padding(top = 4.dp)
                             .drawBehind {
                                 drawLine(
                                     color = c.line2,
@@ -2957,45 +3029,73 @@ private fun AssistantTurn(
                                     end = Offset(size.width, 0f),
                                     strokeWidth = 1.dp.toPx(),
                                 )
-                            },
+                            }
+                            .padding(top = 4.dp),
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
-                        Text(
-                            formatMessageTime(message.createdAt),
-                            style = MaterialTheme.typography.labelSmall,
-                            color = c.faint,
-                            modifier = Modifier.padding(start = 2.dp),
-                        )
-                        Spacer(Modifier.weight(1f))
-                        // 助手正文保留系统文本选择；整条复制/引用走这个小「⋯」，不抢长按手势（M22）。
-                        // 只有工具调用、没有正文的消息不给入口（复制/引用都无内容可操作）。
                         if (text.isNotBlank()) {
+                            Text(
+                                "${text.length} 字",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = c.faint,
+                                modifier = Modifier.padding(start = 2.dp),
+                            )
+                        }
+                        Spacer(Modifier.weight(1f))
+                        if (text.isNotBlank()) {
+                            Row(
+                                Modifier
+                                    .heightIn(min = 38.dp)
+                                    .clip(RoundedCornerShape(10.dp))
+                                    .liquidClickable(scale = 0.94f) { copyMessage(clipboard, actionCtx, text) }
+                                    .padding(horizontal = 10.dp, vertical = 6.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(4.dp),
+                            ) {
+                                Icon(Icons.Rounded.ContentCopy, "复制回复", tint = c.sub, modifier = Modifier.size(14.dp))
+                                Text("复制", style = MaterialTheme.typography.labelSmall, color = c.sub)
+                            }
+                            Spacer(Modifier.width(2.dp))
                             Box(
                                 Modifier
-                                    .size(38.dp)
-                                    .clip(RoundedCornerShape(11.dp))
+                                    .size(40.dp)
+                                    .clip(RoundedCornerShape(10.dp))
                                     .liquidClickable(scale = 0.94f) { onAction(message) },
                                 contentAlignment = Alignment.Center,
                             ) {
-                                Icon(Icons.Rounded.MoreVert, "消息操作", tint = c.sub, modifier = Modifier.size(16.dp))
+                                Icon(Icons.Rounded.MoreVert, "更多操作", tint = c.sub, modifier = Modifier.size(17.dp))
                             }
                         }
                     }
                 } else {
-                    // 0.3.5：时间 + 24dp 圆钮「⋯」
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        Text(formatMessageTime(message.createdAt), style = MaterialTheme.typography.labelSmall, color = c.faint)
-                        // 助手正文保留系统文本选择；整条复制/引用走这个小「⋯」，不抢长按手势（M22）。
-                        // 只有工具调用、没有正文的消息不给入口（复制/引用都无内容可操作）。
+                    Row(
+                        Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
                         if (text.isNotBlank()) {
+                            Row(
+                                Modifier
+                                    .heightIn(min = 36.dp)
+                                    .clip(RoundedCornerShape(8.dp))
+                                    .clickable(role = androidx.compose.ui.semantics.Role.Button) {
+                                        copyMessage(clipboard, actionCtx, text)
+                                    }
+                                    .padding(horizontal = 8.dp, vertical = 4.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(4.dp),
+                            ) {
+                                Icon(Icons.Rounded.ContentCopy, "复制回复", tint = c.faint, modifier = Modifier.size(14.dp))
+                                Text("复制", style = MaterialTheme.typography.labelSmall, color = c.faint)
+                            }
                             Box(
                                 Modifier
-                                    .size(24.dp)
+                                    .size(36.dp)
                                     .clip(CircleShape)
-                                    .clickable { onAction(message) },
+                                    .clickable(role = androidx.compose.ui.semantics.Role.Button) { onAction(message) },
                                 contentAlignment = Alignment.Center,
                             ) {
-                                Icon(Icons.Rounded.MoreVert, "消息操作", tint = c.faint, modifier = Modifier.size(15.dp))
+                                Icon(Icons.Rounded.MoreVert, "更多操作", tint = c.faint, modifier = Modifier.size(16.dp))
                             }
                         }
                     }
@@ -3599,7 +3699,8 @@ private fun collectTurnFiles(
         val raw = file.absolutePath?.takeIf { it.isNotBlank() }
             ?: resolvePresentedFile(workspacePath, file)?.path
             ?: file.path
-        return runCatching { File(raw).canonicalPath }.getOrDefault(raw)
+        // 纯内存路径规范化，避免 composition 内每帧触发 File.canonicalPath 文件系统调用
+        return runCatching { File(raw).toPath().normalize().toString() }.getOrDefault(raw)
     }
     messages.forEach { message ->
         message.content.filter { it.type == BlockType.TOOL_CALL }.forEach { call ->

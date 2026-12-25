@@ -96,7 +96,7 @@ class CurlToolTest {
     }
 
     private fun run(argsJson: String): ToolResult = runBlocking {
-        CurlTool().execute(Json.parseToJsonElement(argsJson).jsonObject, ToolContext(File(".")))
+        CurlTool(blockPrivateNetwork = false).execute(Json.parseToJsonElement(argsJson).jsonObject, ToolContext(File(".")))
     }
 
     private fun json(result: ToolResult) = Json.parseToJsonElement(result.text).jsonObject
@@ -108,9 +108,19 @@ class CurlToolTest {
     }
 
     @Test
+    fun blocksLoopbackByDefault() = runBlocking {
+        val res = CurlTool().execute(
+            Json.parseToJsonElement("""{"url":"$base/get"}""").jsonObject,
+            ToolContext(File(".")),
+        )
+        assertTrue(res.isError)
+        assertTrue(res.text.contains("blocked loopback or private", ignoreCase = true), res.text)
+    }
+
+    @Test
     fun aliasIsExecutableButInvisibleToTheModel() = runBlocking {
         // 别名与 `curl` 共用同一实现；注册进去后 names/apiTools 都看不见它。
-        val registry = ToolRegistry(listOf(CurlTool()))
+        val registry = ToolRegistry(listOf(CurlTool(blockPrivateNetwork = false)))
         assertTrue(registry.registerAlias(HttpRequestAliasTool(registry.tools.first())))
         assertEquals(listOf("curl"), registry.names)
         assertEquals(listOf("http_request"), registry.aliasNames)

@@ -1,6 +1,11 @@
 package xin.dshaa.core.tools.web
 
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.InternalCoroutinesApi
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.isActive
+import kotlinx.coroutines.job
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
@@ -9,6 +14,7 @@ import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.intOrNull
 import kotlinx.serialization.json.jsonPrimitive
 import kotlinx.serialization.json.put
+import okhttp3.Call
 import okhttp3.HttpUrl
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import okhttp3.MediaType.Companion.toMediaTypeOrNull
@@ -21,9 +27,11 @@ import okio.BufferedSource
 import xin.dshaa.core.tools.DshTool
 import xin.dshaa.core.tools.ToolContext
 import xin.dshaa.core.tools.ToolResult
+import java.io.IOException
 import java.util.Base64
 import java.util.Locale
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicReference
 
 /**
  * `curl` 工具（`docs/187` §6.5）：发一次 HTTP 请求，返回**结构化结果**。
@@ -42,9 +50,13 @@ import java.util.concurrent.TimeUnit
  *
  * 归内置组 `builtin.web`（与 web_search/web_fetch 一起可整体关闭）。
  */
-class CurlTool(private val http: OkHttpClient = WebFetchTool.defaultClient()) : DshTool {
+class CurlTool(
+    private val http: OkHttpClient = WebFetchTool.defaultClient(),
+    private val blockPrivateNetwork: Boolean = true,
+) : DshTool {
     override val name = "curl"
 
+    @OptIn(InternalCoroutinesApi::class)
     override suspend fun execute(args: JsonObject, ctx: ToolContext): ToolResult {
         val method = (args.text("method") ?: "GET").trim().uppercase(Locale.ROOT)
         if (method !in METHODS) {
@@ -86,16 +98,30 @@ class CurlTool(private val http: OkHttpClient = WebFetchTool.defaultClient()) : 
             .build()
 
         return withContext(Dispatchers.IO) {
+            val activeCall = AtomicReference<Call?>(null)
+            val cancelHandle = currentCoroutineContext().job.invokeOnCompletion(onCancelling = true) {
+                activeCall.get()?.cancel()
+            }
             try {
                 val started = System.currentTimeMillis()
                 var currentUrl = url
                 var currentMethod = method
                 var currentBody = requestBody(method, bodyText, requestHeaders)
+                var stripSensitiveHeaders = false
                 var hops = 0
                 var response: Response
                 while (true) {
+                    val hopClient = if (blockPrivateNetwork) {
+                        val pinned = WebSsrfGuard.resolveAndPin(currentUrl.host)
+                        client.newBuilder().dns(WebSsrfGuard.pinnedDns(currentUrl.host, pinned)).build()
+                    } else {
+                        client
+                    }
                     val callHeaders = ArrayList<Pair<String, String>>()
                     requestHeaders?.forEach { (key, value) ->
+                        if (stripSensitiveHeaders && key.lowercase(Locale.ROOT) in SENSITIVE_REDIRECT_HEADERS) {
+                            return@forEach
+                        }
                         val text = runCatching { (value as JsonPrimitive).contentOrNull }.getOrNull()
                         if (!text.isNullOrEmpty()) callHeaders += key to text
                     }
@@ -104,7 +130,9 @@ class CurlTool(private val http: OkHttpClient = WebFetchTool.defaultClient()) : 
                         .method(currentMethod, currentBody)
                         .apply { callHeaders.forEach { (k, v) -> header(k, v) } }
                         .build()
-                    response = client.newCall(request).execute()
+                    val call = hopClient.newCall(request)
+                    activeCall.set(call)
+                    response = call.execute()
                     if (!followRedirects) break
                     if (response.code !in REDIRECT_CODES) break
                     val location = response.header("Location")
@@ -127,6 +155,12 @@ class CurlTool(private val http: OkHttpClient = WebFetchTool.defaultClient()) : 
                     if (next.scheme != "http" && next.scheme != "https") {
                         throw IllegalArgumentException("Redirect to an unsupported scheme: ${next.scheme}")
                     }
+                    // 跨域重定向或 HTTPS→HTTP 降级时剥离敏感认证头，防凭证泄漏给第三方。
+                    if (next.host != currentUrl.host || next.port != currentUrl.port ||
+                        (currentUrl.scheme == "https" && next.scheme != "https")
+                    ) {
+                        stripSensitiveHeaders = true
+                    }
                     hops++
                     if (response.code == 303 ||
                         ((response.code == 301 || response.code == 302) &&
@@ -138,8 +172,18 @@ class CurlTool(private val http: OkHttpClient = WebFetchTool.defaultClient()) : 
                     currentUrl = next
                 }
                 response.use { resp -> buildResult(resp, currentUrl, started, maxBytes, unlimited, hops) }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: IOException) {
+                if (!currentCoroutineContext().isActive) {
+                    throw CancellationException("curl cancelled", e)
+                }
+                ToolResult.err("curl request failed: ${e.message ?: e.javaClass.simpleName}")
             } catch (e: Exception) {
                 ToolResult.err("curl request failed: ${e.message ?: e.javaClass.simpleName}")
+            } finally {
+                activeCall.set(null)
+                cancelHandle.dispose()
             }
         }
     }
@@ -251,6 +295,9 @@ class CurlTool(private val http: OkHttpClient = WebFetchTool.defaultClient()) : 
 
         val METHODS = listOf("GET", "POST", "PUT", "PATCH", "DELETE", "HEAD", "OPTIONS")
         private val REDIRECT_CODES = setOf(301, 302, 303, 307, 308)
+        private val SENSITIVE_REDIRECT_HEADERS = setOf(
+            "authorization", "cookie", "proxy-authorization", "x-api-key", "x-auth-token", "api-key",
+        )
     }
 }
 

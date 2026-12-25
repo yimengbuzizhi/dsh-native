@@ -146,6 +146,23 @@ class PluginPackageTest {
         val native = zipOf("package.json" to """{"name":"whale-plugin","main":"index.js"}""", "index.js" to "")
         val nativeSummary = PluginPackage.summarize((PluginPackage.read(native) as ArchiveRead.Ok).files)!!
         assertEquals(PluginOwnership.NATIVE, nativeSummary.ownership)
+        assertTrue(nativeSummary.canTryNative)
+
+        val dshShimmed = zipOf(
+            "package.json" to """{"name":"dsh-zod-tool","main":"lib/index.js","dependencies":{"@deepseek-ai/dsh-core":"^1.0.0","zod":"^3.23.0"}}""",
+            "lib/index.js" to "",
+        )
+        val shimmedSummary = PluginPackage.summarize((PluginPackage.read(dshShimmed) as ArchiveRead.Ok).files)!!
+        assertEquals(PluginOwnership.NODE, shimmedSummary.ownership)
+        assertTrue(shimmedSummary.canTryNative)
+
+        val heavyNode = zipOf(
+            "package.json" to """{"name":"dsh-playwright","main":"lib/index.js","dependencies":{"@deepseek-ai/cordis":"^4.0.1","playwright":"^1.45.0"}}""",
+            "lib/index.js" to "",
+        )
+        val heavySummary = PluginPackage.summarize((PluginPackage.read(heavyNode) as ArchiveRead.Ok).files)!!
+        assertEquals(PluginOwnership.NODE, heavySummary.ownership)
+        assertEquals(false, heavySummary.canTryNative)
     }
 
     @Test

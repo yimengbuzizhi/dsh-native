@@ -135,9 +135,24 @@ class ProjectionCheckpoints(private val file: File, private val maxEntries: Int 
         target.parentFile?.mkdirs()
         val temp = File(target.parentFile ?: File("."), target.name + ".tmp")
         runCatching {
-            temp.writeText(payload.toString(), Charsets.UTF_8)
-            if (target.exists()) target.delete()
-            temp.renameTo(target)
+            java.io.FileOutputStream(temp, false).use { out ->
+                out.write(payload.toString().toByteArray(Charsets.UTF_8))
+                out.fd.sync()
+            }
+            try {
+                java.nio.file.Files.move(
+                    temp.toPath(),
+                    target.toPath(),
+                    java.nio.file.StandardCopyOption.ATOMIC_MOVE,
+                    java.nio.file.StandardCopyOption.REPLACE_EXISTING,
+                )
+            } catch (_: Throwable) {
+                java.nio.file.Files.move(
+                    temp.toPath(),
+                    target.toPath(),
+                    java.nio.file.StandardCopyOption.REPLACE_EXISTING,
+                )
+            }
         }.onFailure {
             temp.delete()
         }

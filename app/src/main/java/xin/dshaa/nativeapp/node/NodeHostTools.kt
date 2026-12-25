@@ -842,16 +842,22 @@ internal class NodeHostRateLimiter(
 internal object NodeHostRedaction {
 
     private val patterns = listOf(
-        Regex("(?i)(authorization\\s*:\\s*bearer\\s+)[^\\s\"',;}]+"),
-        Regex("(?i)((?:api[_-]?key|access[_-]?token|token|secret|password)\\s*[=:]\\s*[\"']?)[^\\s\"',;}]+"),
+        Regex("(?i)(authorization\\s*:\\s*(?:bearer|basic)\\s+)[^\\s\"',;}]+"),
+        Regex("(?i)(bearer\\s+)[A-Za-z0-9._~+/=-]{8,}"),
+        Regex("(?i)((?:api[_-]?key|access[_-]?token|dsh_node_token|token|secret|password)\\s*[=:]\\s*[\"']?)[^\\s\"',;}]+"),
         Regex("sk-[A-Za-z0-9_-]{6,}"),
+        Regex("eyJ[A-Za-z0-9_-]{10,}\\.[A-Za-z0-9_-]{10,}\\.[A-Za-z0-9_-]{6,}"),
+        Regex("\\b[0-9a-fA-F]{64}\\b"),
     )
 
     fun redact(line: String): String {
         var out = line
         out = patterns[0].replace(out, "$1<redacted>")
         out = patterns[1].replace(out, "$1<redacted>")
-        out = patterns[2].replace(out, "sk-<redacted>")
+        out = patterns[2].replace(out, "$1<redacted>")
+        out = patterns[3].replace(out, "sk-<redacted>")
+        out = patterns[4].replace(out, "<jwt-redacted>")
+        out = patterns[5].replace(out, "<hex64-redacted>")
         return out
     }
 }
@@ -1097,10 +1103,24 @@ internal object NodePluginPackager {
     fun zipDirectory(dir: File, limits: NodePluginInstaller.Limits = NodePluginInstaller.Limits()): Result<ByteArray> =
         runCatching {
             if (!dir.isDirectory) error("not a directory: ${dir.absolutePath}")
-            val files = dir.walkTopDown()
-                .filter { it.isFile }
-                .sortedBy { it.relativeTo(dir).invariantSeparatorsPath }
-                .toList()
+            if (java.nio.file.Files.isSymbolicLink(dir.toPath())) {
+                error("plugin directory cannot be a symbolic link: ${dir.absolutePath}")
+            }
+            val dirCanonical = dir.canonicalFile
+            val dirPrefix = dirCanonical.path + File.separator
+            val files = ArrayList<File>()
+            dir.walkTopDown().forEach { entry ->
+                if (entry == dir) return@forEach
+                if (java.nio.file.Files.isSymbolicLink(entry.toPath())) {
+                    error("symbolic link is not allowed in plugin directory: ${entry.name}")
+                }
+                val canon = entry.canonicalFile
+                if (canon.path != dirCanonical.path && !canon.path.startsWith(dirPrefix)) {
+                    error("path escapes plugin directory: ${entry.name}")
+                }
+                if (entry.isFile) files += entry
+            }
+            files.sortBy { it.relativeTo(dir).invariantSeparatorsPath }
             if (files.isEmpty()) error("plugin directory has no files: ${dir.absolutePath}")
             if (files.size > limits.maxEntries) {
                 error("plugin directory has too many files: ${files.size} (limit ${limits.maxEntries})")
@@ -1117,7 +1137,24 @@ internal object NodePluginPackager {
             }
             val root = dir.name
             val out = ByteArrayOutputStream()
-            ZipOutputStream(out).use { zip ->
+            val bounded = object : java.io.OutputStream() {
+                private var written = 0L
+                override fun write(b: Int) {
+                    if (++written > limits.maxZipBytes) {
+                        error("packaged plugin is too large (limit ${limits.maxZipBytes} bytes)")
+                    }
+                    out.write(b)
+                }
+
+                override fun write(b: ByteArray, off: Int, len: Int) {
+                    written += len
+                    if (written > limits.maxZipBytes) {
+                        error("packaged plugin is too large (limit ${limits.maxZipBytes} bytes)")
+                    }
+                    out.write(b, off, len)
+                }
+            }
+            ZipOutputStream(bounded).use { zip ->
                 files.forEach { file ->
                     val rel = file.relativeTo(dir).invariantSeparatorsPath
                     zip.putNextEntry(ZipEntry("$root/$rel"))
@@ -1125,11 +1162,7 @@ internal object NodePluginPackager {
                     zip.closeEntry()
                 }
             }
-            val bytes = out.toByteArray()
-            if (bytes.size > limits.maxZipBytes) {
-                error("packaged plugin is too large: ${bytes.size} bytes (limit ${limits.maxZipBytes} bytes)")
-            }
-            bytes
+            out.toByteArray()
         }
 }
 

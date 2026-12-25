@@ -129,11 +129,18 @@ class ScheduleStore(private val file: File) {
 
     private fun load(): List<ScheduledTask> {
         if (!file.isFile) return emptyList()
-        return runCatching {
+        return try {
             val root = json.parseToJsonElement(file.readText(Charsets.UTF_8)).jsonObject
-            val tasks = root["tasks"] as? JsonArray ?: return emptyList()
+            val tasks = root["tasks"] as? JsonArray ?: throw IllegalStateException("missing tasks array")
             tasks.mapNotNull { element -> parseTask(element as? JsonObject ?: return@mapNotNull null) }
-        }.getOrElse { emptyList() }
+        } catch (_: Throwable) {
+            // 文件损坏时保留一份 .corrupt 备份再退回空表，避免静默覆盖丢失现场。
+            runCatching {
+                val backup = File(file.parentFile ?: File("."), "${file.name}.corrupt-${System.currentTimeMillis()}")
+                file.copyTo(backup, overwrite = true)
+            }
+            emptyList()
+        }
     }
 
     private fun save(tasks: List<ScheduledTask>) {
@@ -142,11 +149,24 @@ class ScheduleStore(private val file: File) {
             put("version", 1)
             put("tasks", buildJsonArray { tasks.forEach { add(taskToJson(it)) } })
         }.toString()
-        val tmp = File(file.parentFile, file.name + ".tmp")
-        tmp.writeText(body, Charsets.UTF_8)
-        if (!tmp.renameTo(file)) {
-            file.writeText(body, Charsets.UTF_8)
-            tmp.delete()
+        val tmp = File(file.parentFile ?: File("."), file.name + ".tmp")
+        java.io.FileOutputStream(tmp, false).use { out ->
+            out.write(body.toByteArray(Charsets.UTF_8))
+            out.fd.sync()
+        }
+        try {
+            java.nio.file.Files.move(
+                tmp.toPath(),
+                file.toPath(),
+                java.nio.file.StandardCopyOption.ATOMIC_MOVE,
+                java.nio.file.StandardCopyOption.REPLACE_EXISTING,
+            )
+        } catch (_: Throwable) {
+            java.nio.file.Files.move(
+                tmp.toPath(),
+                file.toPath(),
+                java.nio.file.StandardCopyOption.REPLACE_EXISTING,
+            )
         }
     }
 

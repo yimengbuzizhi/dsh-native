@@ -1,13 +1,8 @@
 package xin.dshaa.nativeapp.ui.settings
-import xin.dshaa.ui.design.component.dshTopBarSurface
 
-import xin.dshaa.ui.design.component.liquidGlass
-import xin.dshaa.ui.design.theme.LiquidLevel
-import xin.dshaa.ui.design.theme.LiquidRadius
-import androidx.compose.ui.graphics.RectangleShape
-import androidx.compose.ui.graphics.Color
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -15,36 +10,40 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.AccessibilityNew
 import androidx.compose.material.icons.rounded.AccountCircle
+import androidx.compose.material.icons.rounded.AdminPanelSettings
 import androidx.compose.material.icons.rounded.Api
-import androidx.compose.material.icons.rounded.Build
+import androidx.compose.material.icons.rounded.AutoAwesome
+import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.Cloud
 import androidx.compose.material.icons.rounded.DeleteSweep
-import androidx.compose.material.icons.rounded.Extension
+import androidx.compose.material.icons.rounded.Devices
 import androidx.compose.material.icons.rounded.FolderZip
+import androidx.compose.material.icons.rounded.Forum
+import androidx.compose.material.icons.rounded.Groups
 import androidx.compose.material.icons.rounded.Info
 import androidx.compose.material.icons.rounded.Memory
 import androidx.compose.material.icons.rounded.Menu
 import androidx.compose.material.icons.rounded.Palette
-import androidx.compose.material.icons.rounded.Person
-import androidx.compose.material.icons.rounded.PlayArrow
+import androidx.compose.material.icons.rounded.Phonelink
 import androidx.compose.material.icons.rounded.Restore
+import androidx.compose.material.icons.rounded.Schedule
+import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material.icons.rounded.Security
-import androidx.compose.material.icons.rounded.Settings
-import androidx.compose.material.icons.rounded.Star
-import androidx.compose.material.icons.rounded.Storage
+import androidx.compose.material.icons.rounded.SmartToy
 import androidx.compose.material.icons.rounded.Terminal
 import androidx.compose.material.icons.rounded.Tune
-import androidx.compose.material.icons.rounded.Visibility
 import androidx.compose.material.icons.rounded.Widgets
 import androidx.compose.material.icons.rounded.Workspaces
 import androidx.compose.material3.Icon
@@ -58,30 +57,61 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import xin.dshaa.ui.shellapi.BuiltinPageIds
 import xin.dshaa.nativeapp.data.GitHubAuth
-import xin.dshaa.ui.shellapi.data.SettingsStore
+import xin.dshaa.nativeapp.ui.shell.slots.SlotDock
+import xin.dshaa.ui.design.component.GlassSurface
+import xin.dshaa.ui.design.component.SettingsCard
 import xin.dshaa.ui.design.component.SettingsGroup
 import xin.dshaa.ui.design.component.SettingsNavRow
-import xin.dshaa.ui.design.component.SettingsSwitchRow
+import xin.dshaa.ui.design.component.dshTopBarSurface
+import xin.dshaa.ui.design.component.liquidGlass
 import xin.dshaa.ui.design.theme.DshTheme2
-import xin.dshaa.nativeapp.ui.shell.slots.SlotDock
+import xin.dshaa.ui.design.theme.LiquidLevel
+import xin.dshaa.ui.design.theme.LiquidRadius
+import xin.dshaa.ui.shellapi.BuiltinPageIds
+import xin.dshaa.ui.shellapi.data.SettingsStore
+
+private data class SettingsEntryItem(
+    val id: String,
+    val groupTitle: String,
+    val icon: ImageVector,
+    val title: String,
+    val subtitle: String,
+    val keywords: String,
+    val onClick: () -> Unit,
+)
+
+private data class SettingsCategorySection(
+    val title: String,
+    val icon: ImageVector,
+    val items: List<SettingsEntryItem>,
+)
 
 /**
- * 设置首页：照 Operit `SettingsScreen` 的信息架构（分组标题 + 卡片 + 图标/标题/副标题/箭头行），
- * 文案换成 DSH 的实体（账号/助手/模型与参数/数据/关于）。
+ * 设置首页（重构后的六大清晰分类 + 顶部状态总览 + 实时搜索）：
+ * 1. AI 模型与助手（合并重复模型入口）
+ * 2. 工作区与扩展
+ * 3. 设备与远程
+ * 4. 外观与交互
+ * 5. 权限与数据
+ * 6. 账号与关于
  *
- * M84-B：所有页面入口都按内置页面插件的开关过滤（`screenEnabled(pageId)`）；
- * 一个分组里的入口全被关掉时整张卡片也不显示，不留空壳。
+ * M84-B：所有页面入口仍严格按 `screenEnabled(pageId)` 过滤；整组关闭时不渲染空壳。
  */
 @Composable
 fun SettingsScreen(
     settings: SettingsStore,
     onOpenDrawer: () -> Unit,
-    /** 滚动位置由外层持有：进二级页再返回时不再跳回顶部（M74，用户 23:00 第 3 条）。 */
+    /** 滚动位置由外层持有：进二级页再返回时不再跳回顶部（M74）。 */
     scrollState: androidx.compose.foundation.ScrollState = rememberScrollState(),
     /** 宽屏侧边栏常驻时隐藏 ☰（抽屉已经一直显示）。 */
     menuVisible: Boolean = true,
@@ -90,7 +120,6 @@ fun SettingsScreen(
     onOpenModelConfig: () -> Unit,
     onOpenAssistant: () -> Unit,
     onOpenBehavior: () -> Unit,
-    /** 主题和外观：深浅模式 / 强调色 / 预览（之前错误地指向 onOpenBehavior）。 */
     onOpenAppearance: () -> Unit = {},
     onOpenPrivacy: () -> Unit,
     onOpenBackup: () -> Unit,
@@ -99,11 +128,8 @@ fun SettingsScreen(
     onOpenSessions: () -> Unit,
     onOpenWorkspaces: () -> Unit = {},
     onOpenPermissions: () -> Unit = {},
-    /** M83 阶段 4：远程 DSH（地址/令牌/会话/远程聊天）。 */
     onOpenRemote: () -> Unit = {},
-    /** 已收进设置的「功能与工具」入口（2026-11-08 夜间：删掉抽屉「功能」后的唯一入口）。 */
     onOpenFeature: (String) -> Unit = {},
-    /** M83 阶段 2 / M84-B：内置页面插件被关掉时，设置里的入口也不显示。 */
     screenEnabled: (String) -> Boolean = { true },
     currentWorkspaceName: String = "",
     onOpenAbout: () -> Unit,
@@ -112,9 +138,9 @@ fun SettingsScreen(
     val context = LocalContext.current
     val github = remember { GitHubAuth.get(context) }
     var showGitHubLogin by remember { mutableStateOf(false) }
+    var searchQuery by remember { mutableStateOf("") }
     val provider = SettingsStore.providerOf(settings.providerId)
 
-    // 每个入口对应一个页面插件；关掉后行不显示（整组都关掉时整组不显示）。
     val modelOn = screenEnabled(BuiltinPageIds.ModelConfig)
     val assistantOn = screenEnabled(BuiltinPageIds.Assistant)
     val behaviorOn = screenEnabled(BuiltinPageIds.Behavior)
@@ -134,239 +160,550 @@ fun SettingsScreen(
     val skillsOn = screenEnabled(BuiltinPageIds.Skills)
     val privacyOn = screenEnabled(BuiltinPageIds.Privacy)
     val aboutOn = screenEnabled(BuiltinPageIds.About)
-    val featureOn = memoryOn || packagesOn || skillsOn || agentsOn || jobsOn || terminalOn ||
-        virtualScreenOn || accessibilityOn || permissionsOn || remoteOn
+
+    val themeSummary = when (settings.themeMode) {
+        "light" -> "浅色模式"
+        "dark" -> "深色模式"
+        else -> "跟随系统"
+    }
+    val approvalSummary = if (settings.approvalMode == "auto") "自动允许工具" else "写操作每次询问"
+
+    val sections = buildList {
+        // 1. AI 模型与助手
+        val aiItems = buildList {
+            if (modelOn) {
+                add(
+                    SettingsEntryItem(
+                        id = "model",
+                        groupTitle = "AI 模型与助手",
+                        icon = Icons.Rounded.Api,
+                        title = "模型与参数配置",
+                        subtitle = "${provider.name} · ${settings.model}",
+                        keywords = "model api key deepseek openai protocol temperature token 模型 提供商 密钥 参数",
+                        onClick = onOpenModelConfig,
+                    ),
+                )
+            }
+            if (assistantOn) {
+                add(
+                    SettingsEntryItem(
+                        id = "assistant",
+                        groupTitle = "AI 模型与助手",
+                        icon = Icons.Rounded.SmartToy,
+                        title = "助手与角色配置",
+                        subtitle = "当前：${settings.assistantName}",
+                        keywords = "assistant persona prompt 角色 人设 提示词 开场白",
+                        onClick = onOpenAssistant,
+                    ),
+                )
+            }
+            if (memoryOn) {
+                add(
+                    SettingsEntryItem(
+                        id = "memory",
+                        groupTitle = "AI 模型与助手",
+                        icon = Icons.Rounded.Memory,
+                        title = "记忆库",
+                        subtitle = "跨会话长期记忆与关系图谱",
+                        keywords = "memory graph 记忆 图谱 长期记忆",
+                        onClick = { onOpenFeature(BuiltinPageIds.Memory) },
+                    ),
+                )
+            }
+            if (agentsOn) {
+                add(
+                    SettingsEntryItem(
+                        id = "agents",
+                        groupTitle = "AI 模型与助手",
+                        icon = Icons.Rounded.Groups,
+                        title = "子代理",
+                        subtitle = "查看与管理并行子代理会话",
+                        keywords = "subagent agent 子代理 并行",
+                        onClick = { onOpenFeature(BuiltinPageIds.Agents) },
+                    ),
+                )
+            }
+        }
+        if (aiItems.isNotEmpty()) {
+            add(SettingsCategorySection("AI 模型与助手", Icons.Rounded.SmartToy, aiItems))
+        }
+
+        // 2. 工作区与扩展
+        val workspaceItems = buildList {
+            if (workspacesOn) {
+                add(
+                    SettingsEntryItem(
+                        id = "workspaces",
+                        groupTitle = "工作区与扩展",
+                        icon = Icons.Rounded.Workspaces,
+                        title = "工作区管理",
+                        subtitle = if (currentWorkspaceName.isBlank()) "按目录隔离会话与工具根目录" else "当前：$currentWorkspaceName",
+                        keywords = "workspace cwd folder 工作区 目录 项目",
+                        onClick = onOpenWorkspaces,
+                    ),
+                )
+            }
+            if (packagesOn) {
+                add(
+                    SettingsEntryItem(
+                        id = "packages",
+                        groupTitle = "工作区与扩展",
+                        icon = Icons.Rounded.Widgets,
+                        title = "包与扩展管理",
+                        subtitle = "Operit 工具包、MCP 服务器与插件",
+                        keywords = "packages plugin mcp node 包 插件 扩展",
+                        onClick = { onOpenFeature(BuiltinPageIds.Packages) },
+                    ),
+                )
+            }
+            if (skillsOn) {
+                add(
+                    SettingsEntryItem(
+                        id = "skills",
+                        groupTitle = "工作区与扩展",
+                        icon = Icons.Rounded.AutoAwesome,
+                        title = "技能",
+                        subtitle = "管理可复用的技能指令（SKILL.md）",
+                        keywords = "skills skill.md 技能 指令 模板",
+                        onClick = onOpenSkills,
+                    ),
+                )
+            }
+            if (jobsOn) {
+                add(
+                    SettingsEntryItem(
+                        id = "jobs",
+                        groupTitle = "工作区与扩展",
+                        icon = Icons.Rounded.Schedule,
+                        title = "后台任务",
+                        subtitle = "查看运行中与定时后台作业",
+                        keywords = "jobs schedule background 后台 任务 定时",
+                        onClick = { onOpenFeature(BuiltinPageIds.Jobs) },
+                    ),
+                )
+            }
+        }
+        if (workspaceItems.isNotEmpty()) {
+            add(SettingsCategorySection("工作区与扩展", Icons.Rounded.Workspaces, workspaceItems))
+        }
+
+        // 3. 设备与远程
+        val deviceItems = buildList {
+            if (terminalOn) {
+                add(
+                    SettingsEntryItem(
+                        id = "terminal",
+                        groupTitle = "设备与远程",
+                        icon = Icons.Rounded.Terminal,
+                        title = "终端",
+                        subtitle = "内置 Ubuntu / Shell 命令行环境",
+                        keywords = "terminal bash ubuntu shell linux 终端 命令行",
+                        onClick = { onOpenFeature(BuiltinPageIds.Terminal) },
+                    ),
+                )
+            }
+            if (virtualScreenOn) {
+                add(
+                    SettingsEntryItem(
+                        id = "virtual_screen",
+                        groupTitle = "设备与远程",
+                        icon = Icons.Rounded.Phonelink,
+                        title = "虚拟屏",
+                        subtitle = "独立虚拟显示器与屏幕自动化",
+                        keywords = "virtual screen shower display 虚拟屏 投屏",
+                        onClick = { onOpenFeature(BuiltinPageIds.VirtualScreen) },
+                    ),
+                )
+            }
+            if (accessibilityOn) {
+                add(
+                    SettingsEntryItem(
+                        id = "accessibility",
+                        groupTitle = "设备与远程",
+                        icon = Icons.Rounded.AccessibilityNew,
+                        title = "无障碍服务",
+                        subtitle = "屏幕节点读取、点击与手势控制",
+                        keywords = "accessibility a11y 无障碍 自动化 手势 读屏",
+                        onClick = { onOpenFeature(BuiltinPageIds.Accessibility) },
+                    ),
+                )
+            }
+            if (remoteOn) {
+                add(
+                    SettingsEntryItem(
+                        id = "remote",
+                        groupTitle = "设备与远程",
+                        icon = Icons.Rounded.Cloud,
+                        title = "远程 DSH",
+                        subtitle = "连接远程主机与同步远程对话",
+                        keywords = "remote server lan token 远程 主机 同步",
+                        onClick = onOpenRemote,
+                    ),
+                )
+            }
+        }
+        if (deviceItems.isNotEmpty()) {
+            add(SettingsCategorySection("设备与远程", Icons.Rounded.Devices, deviceItems))
+        }
+
+        // 4. 外观与交互
+        val uiItems = buildList {
+            if (behaviorOn) {
+                add(
+                    SettingsEntryItem(
+                        id = "appearance",
+                        groupTitle = "外观与交互",
+                        icon = Icons.Rounded.Palette,
+                        title = "主题和外观",
+                        subtitle = themeSummary,
+                        keywords = "theme dark light color glass 主题 外观 深色 浅色 玻璃",
+                        onClick = onOpenAppearance,
+                    ),
+                )
+                add(
+                    SettingsEntryItem(
+                        id = "behavior",
+                        groupTitle = "外观与交互",
+                        icon = Icons.Rounded.Tune,
+                        title = "显示与交互行为",
+                        subtitle = "$approvalSummary · 思考展开与流式选项",
+                        keywords = "behavior approval thinking stream 行为 审批 思考 流式 工具权限",
+                        onClick = onOpenBehavior,
+                    ),
+                )
+            }
+        }
+        if (uiItems.isNotEmpty()) {
+            add(SettingsCategorySection("外观与交互", Icons.Rounded.Palette, uiItems))
+        }
+
+        // 5. 权限与数据
+        val dataItems = buildList {
+            if (permissionsOn) {
+                add(
+                    SettingsEntryItem(
+                        id = "permissions",
+                        groupTitle = "权限与数据",
+                        icon = Icons.Rounded.AdminPanelSettings,
+                        title = "权限与系统能力",
+                        subtitle = "悬浮窗、存储、电池优化与 Shizuku 状态",
+                        keywords = "permission shizuku overlay battery 权限 能力 悬浮窗 电池",
+                        onClick = onOpenPermissions,
+                    ),
+                )
+            }
+            if (sessionsOn) {
+                add(
+                    SettingsEntryItem(
+                        id = "sessions",
+                        groupTitle = "权限与数据",
+                        icon = Icons.Rounded.Forum,
+                        title = "对话历史管理",
+                        subtitle = "浏览全部会话、检索与回收站恢复",
+                        keywords = "sessions history trash 对话 历史 回收站",
+                        onClick = onOpenSessions,
+                    ),
+                )
+            }
+            if (backupOn) {
+                add(
+                    SettingsEntryItem(
+                        id = "backup",
+                        groupTitle = "权限与数据",
+                        icon = Icons.Rounded.FolderZip,
+                        title = "备份与恢复",
+                        subtitle = "导出脱敏备份包或从备份还原",
+                        keywords = "backup restore export 备份 恢复 导出",
+                        onClick = onOpenBackup,
+                    ),
+                )
+            }
+            if (migrationOn) {
+                add(
+                    SettingsEntryItem(
+                        id = "migration",
+                        groupTitle = "权限与数据",
+                        icon = Icons.Rounded.Restore,
+                        title = "旧版数据导入",
+                        subtitle = "迁移早期版本的历史会话与设置",
+                        keywords = "migration legacy import 迁移 导入 旧版",
+                        onClick = onOpenMigration,
+                    ),
+                )
+            }
+            if (privacyOn) {
+                add(
+                    SettingsEntryItem(
+                        id = "privacy",
+                        groupTitle = "权限与数据",
+                        icon = Icons.Rounded.DeleteSweep,
+                        title = "隐私与数据清理",
+                        subtitle = "查看本地存储占用并清理缓存",
+                        keywords = "privacy cache storage clean 隐私 清理 缓存 空间",
+                        onClick = onOpenPrivacy,
+                    ),
+                )
+            }
+        }
+        if (dataItems.isNotEmpty()) {
+            add(SettingsCategorySection("权限与数据", Icons.Rounded.Security, dataItems))
+        }
+
+        // 6. 账号与关于
+        val accountItems = buildList {
+            add(
+                SettingsEntryItem(
+                    id = "github",
+                    groupTitle = "账号与关于",
+                    icon = Icons.Rounded.AccountCircle,
+                    title = "GitHub 账号",
+                    subtitle = github.user?.let { "已登录 · ${it.login}" } ?: "未登录 · 点击登录 GitHub",
+                    keywords = "github account login 账号 登录",
+                    onClick = { showGitHubLogin = true },
+                ),
+            )
+            if (aboutOn) {
+                add(
+                    SettingsEntryItem(
+                        id = "about",
+                        groupTitle = "账号与关于",
+                        icon = Icons.Rounded.Info,
+                        title = "关于 DSH 原生版",
+                        subtitle = "版本 $versionName · LGPL-3.0",
+                        keywords = "about version license 关于 版本 开源",
+                        onClick = onOpenAbout,
+                    ),
+                )
+            }
+        }
+        if (accountItems.isNotEmpty()) {
+            add(SettingsCategorySection("账号与关于", Icons.Rounded.Info, accountItems))
+        }
+    }
+
+    val normalizedQuery = searchQuery.trim()
+    val filteredItems = remember(sections, normalizedQuery) {
+        if (normalizedQuery.isEmpty()) {
+            emptyList()
+        } else {
+            sections.flatMap { it.items }.filter { item ->
+                item.title.contains(normalizedQuery, ignoreCase = true) ||
+                    item.subtitle.contains(normalizedQuery, ignoreCase = true) ||
+                    item.groupTitle.contains(normalizedQuery, ignoreCase = true) ||
+                    item.keywords.contains(normalizedQuery, ignoreCase = true)
+            }
+        }
+    }
 
     Column(Modifier.fillMaxSize().background(Color.Transparent)) {
-        // Operit 顶栏：☰ + 页面标题
+        // 顶栏：48dp 菜单触控目标 + 标题
         Row(
-            Modifier.fillMaxWidth().dshTopBarSurface().padding(horizontal = 12.dp, vertical = 10.dp),
+            Modifier.fillMaxWidth().dshTopBarSurface().padding(horizontal = 8.dp, vertical = 6.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
             if (menuVisible) {
-                Box(Modifier.size(40.dp).clip(CircleShape).clickable { onOpenDrawer() }, contentAlignment = Alignment.Center) {
-                    Icon(Icons.Rounded.Menu, "菜单", tint = c.text, modifier = Modifier.size(23.dp))
+                Box(
+                    Modifier
+                        .size(48.dp)
+                        .clip(CircleShape)
+                        .clickable(role = Role.Button) { onOpenDrawer() },
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Icon(Icons.Rounded.Menu, "打开侧边栏", tint = c.text, modifier = Modifier.size(23.dp))
                 }
-                Spacer(Modifier.width(4.dp))
+                Spacer(Modifier.width(2.dp))
+            } else {
+                Spacer(Modifier.width(8.dp))
             }
             Text("设置", style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.Bold, color = c.text)
         }
 
-        Column(Modifier.fillMaxSize().verticalScroll(scrollState).padding(horizontal = 16.dp, vertical = 8.dp)) {
-            // ======= 账号 =======
-            SettingsGroup(icon = Icons.Rounded.AccountCircle, title = "账号") {
-                SettingsNavRow(
-                    icon = Icons.Rounded.AccountCircle,
-                    title = "GitHub 账号",
-                    subtitle = github.user?.let { "已登录 · ${it.login}" } ?: "未登录 · 点击登录 GitHub",
-                    onClick = { showGitHubLogin = true },
+        Column(
+            Modifier
+                .fillMaxSize()
+                .verticalScroll(scrollState)
+                .navigationBarsPadding()
+                .padding(horizontal = 16.dp, vertical = 10.dp),
+        ) {
+            // 快速搜索栏
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(LiquidRadius.m))
+                    .liquidGlass(
+                        shape = RoundedCornerShape(LiquidRadius.m),
+                        level = LiquidLevel.Card,
+                    )
+                    .padding(horizontal = 12.dp, vertical = 10.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Icon(Icons.Rounded.Search, contentDescription = null, tint = c.faint, modifier = Modifier.size(18.dp))
+                Spacer(Modifier.width(8.dp))
+                BasicTextField(
+                    value = searchQuery,
+                    onValueChange = { searchQuery = it },
+                    singleLine = true,
+                    textStyle = TextStyle(
+                        color = c.text,
+                        fontSize = MaterialTheme.typography.bodyMedium.fontSize,
+                    ),
+                    cursorBrush = SolidColor(c.brand),
+                    modifier = Modifier.weight(1f),
+                    decorationBox = { inner ->
+                        if (searchQuery.isEmpty()) {
+                            Text("搜索设置项（如：模型、权限、终端、备份）", style = MaterialTheme.typography.bodyMedium, color = c.faint, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        }
+                        inner()
+                    },
                 )
-                if (modelOn) {
-                    SettingsNavRow(
-                        icon = Icons.Rounded.Api,
-                        title = "当前提供商",
-                        subtitle = "${provider.name} · ${settings.model}",
-                        onClick = onOpenModelConfig,
-                    )
-                }
-            }
-
-            // ======= 个性化 =======
-            if (assistantOn || behaviorOn) {
-                SettingsGroup(icon = Icons.Rounded.Person, title = "个性化") {
-                    if (assistantOn) {
-                        SettingsNavRow(
-                            icon = Icons.Rounded.Person,
-                            title = "助手配置",
-                            subtitle = "当前：${settings.assistantName}",
-                            onClick = onOpenAssistant,
-                        )
-                    }
-                    if (behaviorOn) {
-                        SettingsNavRow(
-                            icon = Icons.Rounded.Visibility,
-                            title = "显示与行为",
-                            onClick = onOpenBehavior,
-                        )
-                        SettingsNavRow(
-                            icon = Icons.Rounded.Palette,
-                            title = "主题和外观",
-                            subtitle = when (settings.themeMode) {
-                                "light" -> "浅色"
-                                "dark" -> "深色"
-                                else -> "跟随系统"
-                            },
-                            onClick = onOpenAppearance,
-                        )
+                if (searchQuery.isNotEmpty()) {
+                    Box(
+                        Modifier
+                            .size(32.dp)
+                            .clip(CircleShape)
+                            .clickable(role = Role.Button) { searchQuery = "" },
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Icon(Icons.Rounded.Close, "清空搜索", tint = c.sub, modifier = Modifier.size(16.dp))
                     }
                 }
             }
 
-            // ======= 工作区（2026-11-07 RikkaHub 外壳：会话按 cwd 分组，工具根跟着切） =======
-            if (workspacesOn) {
-                SettingsGroup(icon = Icons.Rounded.Workspaces, title = "工作区") {
-                    SettingsNavRow(
-                        icon = Icons.Rounded.Workspaces,
-                        title = "工作区管理",
-                        subtitle = if (currentWorkspaceName.isBlank()) null else "当前：$currentWorkspaceName",
-                        onClick = onOpenWorkspaces,
-                    )
-                }
-            }
+            Spacer(Modifier.height(14.dp))
 
-            // ======= 功能与工具（2026-11-08 夜间：控制台与抽屉「功能」删除后，页面入口收在这里；
-            // 2026-11-09：工具箱整页下线，权限与能力入口收进这里） =======
-            if (featureOn) {
-                SettingsGroup(icon = Icons.Rounded.Build, title = "功能与工具") {
-                    if (memoryOn) {
-                        SettingsNavRow(
-                            icon = Icons.Rounded.Memory,
-                            title = "记忆库",
-                            onClick = { onOpenFeature(BuiltinPageIds.Memory) },
+            if (normalizedQuery.isNotEmpty()) {
+                if (filteredItems.isEmpty()) {
+                    SettingsCard {
+                        Text(
+                            "没有找到与「$normalizedQuery」匹配的设置项",
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = c.sub,
+                            modifier = Modifier.padding(vertical = 8.dp, horizontal = 4.dp),
                         )
                     }
-                    if (packagesOn) {
-                        SettingsNavRow(
-                            icon = Icons.Rounded.Widgets,
-                            title = "包管理",
-                            onClick = { onOpenFeature(BuiltinPageIds.Packages) },
-                        )
+                } else {
+                    SettingsCard {
+                        filteredItems.forEach { item ->
+                            SettingsNavRow(
+                                icon = item.icon,
+                                title = item.title,
+                                subtitle = "${item.groupTitle} · ${item.subtitle}",
+                                onClick = item.onClick,
+                            )
+                        }
                     }
-                    if (skillsOn) {
-                        SettingsNavRow(
-                            icon = Icons.Rounded.Star,
-                            title = "技能",
-                            onClick = onOpenSkills,
-                        )
+                }
+            } else {
+                // 顶部双列状态总览卡：高频配置一眼可见、一键直达
+                if (modelOn || assistantOn || workspacesOn) {
+                    Row(
+                        Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    ) {
+                        if (modelOn) {
+                            SettingsQuickTile(
+                                icon = Icons.Rounded.Api,
+                                label = "当前模型",
+                                value = settings.model.ifBlank { provider.name },
+                                caption = provider.name,
+                                onClick = onOpenModelConfig,
+                                modifier = Modifier.weight(1f),
+                            )
+                        }
+                        when {
+                            workspacesOn -> SettingsQuickTile(
+                                icon = Icons.Rounded.Workspaces,
+                                label = "当前工作区",
+                                value = currentWorkspaceName.ifBlank { "默认工作区" },
+                                caption = if (assistantOn) "助手：${settings.assistantName}" else themeSummary,
+                                onClick = onOpenWorkspaces,
+                                modifier = Modifier.weight(1f),
+                            )
+                            assistantOn -> SettingsQuickTile(
+                                icon = Icons.Rounded.SmartToy,
+                                label = "当前助手",
+                                value = settings.assistantName.ifBlank { "DSH" },
+                                caption = themeSummary,
+                                onClick = onOpenAssistant,
+                                modifier = Modifier.weight(1f),
+                            )
+                        }
                     }
-                    if (agentsOn) {
-                        SettingsNavRow(
-                            icon = Icons.Rounded.Person,
-                            title = "子代理",
-                            onClick = { onOpenFeature(BuiltinPageIds.Agents) },
-                        )
-                    }
-                    if (jobsOn) {
-                        SettingsNavRow(
-                            icon = Icons.Rounded.PlayArrow,
-                            title = "后台任务",
-                            onClick = { onOpenFeature(BuiltinPageIds.Jobs) },
-                        )
-                    }
-                    if (terminalOn) {
-                        SettingsNavRow(
-                            icon = Icons.Rounded.Terminal,
-                            title = "终端",
-                            onClick = { onOpenFeature(BuiltinPageIds.Terminal) },
-                        )
-                    }
-                    if (virtualScreenOn) {
-                        SettingsNavRow(
-                            icon = Icons.Rounded.PlayArrow,
-                            title = "虚拟屏",
-                            onClick = { onOpenFeature(BuiltinPageIds.VirtualScreen) },
-                        )
-                    }
-                    if (accessibilityOn) {
-                        SettingsNavRow(
-                            icon = Icons.Rounded.Visibility,
-                            title = "无障碍",
-                            onClick = { onOpenFeature(BuiltinPageIds.Accessibility) },
-                        )
-                    }
-                    if (permissionsOn) {
-                        SettingsNavRow(
-                            icon = Icons.Rounded.Security,
-                            title = "权限与能力",
-                            onClick = onOpenPermissions,
-                        )
-                    }
-                    if (remoteOn) {
-                        SettingsNavRow(
-                            icon = Icons.Rounded.Cloud,
-                            title = "远程 DSH",
-                            onClick = onOpenRemote,
-                        )
+                    Spacer(Modifier.height(16.dp))
+                }
+
+                sections.forEach { section ->
+                    SettingsGroup(icon = section.icon, title = section.title) {
+                        section.items.forEach { item ->
+                            SettingsNavRow(
+                                icon = item.icon,
+                                title = item.title,
+                                subtitle = item.subtitle,
+                                onClick = item.onClick,
+                            )
+                        }
                     }
                 }
             }
 
-            // ======= AI 模型配置 =======
-            if (modelOn) {
-                SettingsGroup(icon = Icons.Rounded.Settings, title = "AI模型配置") {
-                    SettingsNavRow(
-                        icon = Icons.Rounded.Api,
-                        title = "模型与参数配置",
-                        onClick = onOpenModelConfig,
-                    )
-                    SettingsNavRow(
-                        icon = Icons.Rounded.Tune,
-                        title = "功能模型配置",
-                        onClick = onOpenModelConfig,
-                    )
-                }
-            }
-
-            // ======= 数据和权限 =======
-            if (behaviorOn || sessionsOn || backupOn || migrationOn || privacyOn) {
-                SettingsGroup(icon = Icons.Rounded.Security, title = "数据和权限") {
-                    if (behaviorOn) {
-                        SettingsNavRow(
-                            icon = Icons.Rounded.Security,
-                            title = "工具权限",
-                            subtitle = if (settings.approvalMode == "auto") "自动允许（不再弹审批）" else "写类工具每次询问",
-                            onClick = onOpenBehavior,
-                        )
-                    }
-                    if (sessionsOn) {
-                        SettingsNavRow(
-                            icon = Icons.Rounded.Storage,
-                            title = "对话历史管理",
-                            onClick = onOpenSessions,
-                        )
-                    }
-                    if (backupOn) {
-                        SettingsNavRow(
-                            icon = Icons.Rounded.FolderZip,
-                            title = "备份与恢复",
-                            onClick = onOpenBackup,
-                        )
-                    }
-                    if (migrationOn) {
-                        SettingsNavRow(
-                            icon = Icons.Rounded.Restore,
-                            title = "旧版数据导入",
-                            onClick = onOpenMigration,
-                        )
-                    }
-                    if (privacyOn) {
-                        SettingsNavRow(
-                            icon = Icons.Rounded.DeleteSweep,
-                            title = "隐私与数据清理",
-                            onClick = onOpenPrivacy,
-                        )
-                    }
-                }
-            }
-
-            // ======= 关于（M84-B 从弹窗改成二级页） =======
-            if (aboutOn) {
-                SettingsGroup(icon = Icons.Rounded.Info, title = "关于") {
-                    SettingsNavRow(
-                        icon = Icons.Rounded.Info,
-                        title = "关于 DSH 原生版",
-                        subtitle = "版本 $versionName · LGPL-3.0",
-                        onClick = onOpenAbout,
-                    )
-                }
-            }
             // M87-C：设置首页底部的插件行（settings.rows）。
             SlotDock("settings.rows", horizontalPadding = 0)
-            Spacer(Modifier.height(24.dp))
+            Spacer(Modifier.height(20.dp))
         }
     }
 
     if (showGitHubLogin) {
         GitHubLoginDialog(github) { showGitHubLogin = false }
+    }
+}
+
+@Composable
+private fun SettingsQuickTile(
+    icon: ImageVector,
+    label: String,
+    value: String,
+    caption: String,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val c = DshTheme2.colors
+    GlassSurface(
+        modifier = modifier,
+        shape = RoundedCornerShape(LiquidRadius.m),
+        level = LiquidLevel.Card,
+        onClick = onClick,
+    ) {
+        Column(Modifier.fillMaxWidth().padding(14.dp)) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Box(
+                    Modifier
+                        .size(26.dp)
+                        .clip(RoundedCornerShape(8.dp))
+                        .background(c.brand.copy(alpha = if (c.isDark) 0.18f else 0.12f)),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Icon(icon, contentDescription = null, tint = c.brand, modifier = Modifier.size(15.dp))
+                }
+                Spacer(Modifier.width(7.dp))
+                Text(label, style = MaterialTheme.typography.labelMedium, color = c.sub, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            }
+            Spacer(Modifier.height(8.dp))
+            Text(
+                value,
+                style = MaterialTheme.typography.titleSmall,
+                fontWeight = FontWeight.SemiBold,
+                color = c.text,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+            Spacer(Modifier.height(2.dp))
+            Text(
+                caption,
+                style = MaterialTheme.typography.labelSmall,
+                color = c.faint,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+        }
     }
 }

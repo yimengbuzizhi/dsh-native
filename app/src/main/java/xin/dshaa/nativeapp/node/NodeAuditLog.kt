@@ -48,7 +48,7 @@ class NodeAuditLog(filesDir: File) {
                 put("phase", "done")
                 base(callId, tool, argsSha256, approval, pid)
                 put("ok", ok)
-                put("error", error?.let(::JsonPrimitive) ?: JsonNull)
+                put("error", error?.let { JsonPrimitive(NodeHostRedaction.redact(it)) } ?: JsonNull)
                 put("ms", ms)
             }.toString(),
         )
@@ -67,7 +67,7 @@ class NodeAuditLog(filesDir: File) {
                 put("phase", "event")
                 put("host", "node")
                 put("tool", tool)
-                put("detail", detail.take(MAX_DETAIL_CHARS))
+                put("detail", NodeHostRedaction.redact(detail).take(MAX_DETAIL_CHARS))
                 put("approval", approval)
                 put("ok", ok)
             }.toString(),

@@ -419,16 +419,18 @@ fun GlassSurface(
     content: @Composable BoxScope.() -> Unit,
 ) {
     val tokens = LocalLiquidTokens.current
-    val glassMod = modifier.liquidGlass(
-        shape = shape,
-        level = level,
-        tokens = tokens,
-        tint = tint,
-        tintGradient = tintGradient,
-        elevated = elevated,
-    )
     if (onClick == null) {
-        Box(modifier = glassMod, content = content)
+        Box(
+            modifier = modifier.liquidGlass(
+                shape = shape,
+                level = level,
+                tokens = tokens,
+                tint = tint,
+                tintGradient = tintGradient,
+                elevated = elevated,
+            ),
+            content = content,
+        )
         return
     }
     val interaction = remember { MutableInteractionSource() }

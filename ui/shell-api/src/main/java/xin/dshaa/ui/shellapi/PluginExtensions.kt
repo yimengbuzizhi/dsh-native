@@ -117,4 +117,6 @@ data class PluginImportDraftUi(
     val nodeInstalled: Boolean = false,
     val limitsNative: String = "",
     val limitsNode: String = "",
+    val canTryNative: Boolean = true,
+    val nodeRuntimeAvailable: Boolean = true,
 )

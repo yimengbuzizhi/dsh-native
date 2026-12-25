@@ -137,13 +137,14 @@ fun Modifier.focusRings(
     inner: Color,
     outer: Color,
 ): Modifier {
-    val p = animateFloatAsState(
+    val progress = animateFloatAsState(
         targetValue = if (focused) 1f else 0f,
         animationSpec = tween(220, easing = InkEase),
         label = "focus-rings",
-    ).value
-    if (p <= 0.01f) return this
+    )
     return drawBehind {
+        val p = progress.value
+        if (p <= 0.01f) return@drawBehind
         val innerW = 1.5.dp.toPx()
         val outerW = 7.dp.toPx()
         strokeShape(shape, 0f, innerW, inner.copy(alpha = inner.alpha * p))

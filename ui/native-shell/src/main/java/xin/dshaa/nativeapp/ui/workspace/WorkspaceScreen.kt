@@ -82,13 +82,35 @@ fun WorkspaceScreen(root: File, onBack: () -> Unit) {
     val rootPath = remember(root) { root.absolutePath }
     var currentPath by rememberSaveable(rootPath) { mutableStateOf(rootPath) }
     var previewFile by remember { mutableStateOf<File?>(null) }
-    val current = File(currentPath).let { if (it.exists() && it.isDirectory) it else File(rootPath) }
 
-    val entries = remember(currentPath) {
-        (current.listFiles() ?: emptyArray())
-            .filter { !it.name.startsWith(".") }
-            .sortedWith(compareByDescending<File> { it.isDirectory }.thenBy { it.name.lowercase() })
+    val dirState by produceState(
+        initialValue = WorkspaceDirState(loading = true, resolvedDir = File(currentPath), entries = emptyList()),
+        currentPath,
+        rootPath,
+    ) {
+        value = value.copy(loading = true)
+        value = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+            val dir = File(currentPath).let { if (it.exists() && it.isDirectory) it else File(rootPath) }
+            val list = (dir.listFiles() ?: emptyArray())
+                .filter { !it.name.startsWith(".") }
+                .sortedWith(compareByDescending<File> { it.isDirectory }.thenBy { it.name.lowercase() })
+                .map { f ->
+                    val isDir = f.isDirectory
+                    WorkspaceEntry(
+                        file = f,
+                        isDirectory = isDir,
+                        subtitle = if (isDir) {
+                            "${f.list()?.size ?: 0} 项"
+                        } else {
+                            "${humanSize(f.length())} · ${humanTime(f.lastModified())}"
+                        },
+                    )
+                }
+            WorkspaceDirState(loading = false, resolvedDir = dir, entries = list)
+        }
     }
+    val current = dirState.resolvedDir
+    val entries = dirState.entries
     val relativePath = current.absolutePath.removePrefix(rootPath).trimStart('/').ifBlank { "根目录" }
 
     Column(
@@ -98,11 +120,11 @@ fun WorkspaceScreen(root: File, onBack: () -> Unit) {
             .statusBarsPadding(),
     ) {
         Row(
-            Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 6.dp),
+            Modifier.fillMaxWidth().padding(horizontal = 6.dp, vertical = 4.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
             Box(
-                Modifier.size(40.dp).clip(RoundedCornerShape(20.dp)).clickable { onBack() },
+                Modifier.size(48.dp).clip(RoundedCornerShape(24.dp)).clickable(role = androidx.compose.ui.semantics.Role.Button) { onBack() },
                 contentAlignment = Alignment.Center,
             ) {
                 Icon(Icons.AutoMirrored.Rounded.ArrowBack, "返回聊天", tint = c.text, modifier = Modifier.size(22.dp))
@@ -119,7 +141,7 @@ fun WorkspaceScreen(root: File, onBack: () -> Unit) {
             }
             if (current.absolutePath != rootPath) {
                 Box(
-                    Modifier.size(40.dp).clip(RoundedCornerShape(20.dp)).clickable {
+                    Modifier.size(48.dp).clip(RoundedCornerShape(24.dp)).clickable(role = androidx.compose.ui.semantics.Role.Button) {
                         currentPath = current.parentFile?.absolutePath ?: rootPath
                     },
                     contentAlignment = Alignment.Center,
@@ -129,29 +151,38 @@ fun WorkspaceScreen(root: File, onBack: () -> Unit) {
             }
         }
 
-        if (entries.isEmpty()) {
-            Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                Text("这个目录是空的", style = MaterialTheme.typography.bodyMedium, color = c.faint)
+        when {
+            dirState.loading && entries.isEmpty() -> {
+                Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                    Text("加载中…", style = MaterialTheme.typography.bodyMedium, color = c.faint)
+                }
             }
-        } else {
-            LazyColumn(
-                Modifier.fillMaxSize(),
-                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
-                verticalArrangement = Arrangement.spacedBy(2.dp),
-            ) {
-                items(entries, key = { it.absolutePath }) { file ->
-                    WorkspaceRow(
-                        file = file,
-                        onClick = {
-                            if (file.isDirectory) {
-                                currentPath = file.absolutePath
-                            } else if (isPreviewable(file)) {
-                                previewFile = file
-                            } else {
-                                openExternally(context, file)
-                            }
-                        },
-                    )
+            entries.isEmpty() -> {
+                Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                    Text("这个目录是空的", style = MaterialTheme.typography.bodyMedium, color = c.faint)
+                }
+            }
+            else -> {
+                LazyColumn(
+                    Modifier.fillMaxSize(),
+                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
+                    verticalArrangement = Arrangement.spacedBy(2.dp),
+                ) {
+                    items(entries, key = { it.file.absolutePath }) { entry ->
+                        val file = entry.file
+                        WorkspaceRow(
+                            entry = entry,
+                            onClick = {
+                                if (entry.isDirectory) {
+                                    currentPath = file.absolutePath
+                                } else if (isPreviewable(file)) {
+                                    previewFile = file
+                                } else {
+                                    openExternally(context, file)
+                                }
+                            },
+                        )
+                    }
                 }
             }
         }
@@ -165,8 +196,21 @@ fun WorkspaceScreen(root: File, onBack: () -> Unit) {
     }
 }
 
+private data class WorkspaceDirState(
+    val loading: Boolean,
+    val resolvedDir: File,
+    val entries: List<WorkspaceEntry>,
+)
+
+private data class WorkspaceEntry(
+    val file: File,
+    val isDirectory: Boolean,
+    val subtitle: String,
+)
+
 @Composable
-private fun WorkspaceRow(file: File, onClick: () -> Unit) {
+private fun WorkspaceRow(entry: WorkspaceEntry, onClick: () -> Unit) {
+    val file = entry.file
     val c = DshTheme2.colors
     Row(
         Modifier
@@ -178,13 +222,13 @@ private fun WorkspaceRow(file: File, onClick: () -> Unit) {
     ) {
         Icon(
             when {
-                file.isDirectory -> Icons.Rounded.Folder
+                entry.isDirectory -> Icons.Rounded.Folder
                 isImage(file) -> Icons.Rounded.Image
                 isText(file) -> Icons.Rounded.Description
                 else -> Icons.Rounded.InsertDriveFile
             },
             contentDescription = null,
-            tint = if (file.isDirectory) c.brand else c.sub,
+            tint = if (entry.isDirectory) c.brand else c.sub,
             modifier = Modifier.size(22.dp),
         )
         Spacer(Modifier.width(10.dp))
@@ -197,38 +241,60 @@ private fun WorkspaceRow(file: File, onClick: () -> Unit) {
                 overflow = TextOverflow.Ellipsis,
             )
             Text(
-                if (file.isDirectory) {
-                    "${file.listFiles()?.size ?: 0} 项"
-                } else {
-                    "${humanSize(file.length())} · ${humanTime(file.lastModified())}"
-                },
+                entry.subtitle,
                 style = MaterialTheme.typography.labelSmall,
                 color = c.faint,
             )
         }
-        if (file.isDirectory) {
+        if (entry.isDirectory) {
             Text("›", style = MaterialTheme.typography.titleMedium, color = c.faint)
         }
     }
 }
 
+private sealed interface PreviewLoadState {
+    data object Loading : PreviewLoadState
+    data class Image(val bitmap: android.graphics.Bitmap) : PreviewLoadState
+    data class Text(val content: String) : PreviewLoadState
+    data object Unsupported : PreviewLoadState
+}
+
 @Composable
 private fun FilePreviewDialog(file: File, onDismiss: () -> Unit, onOpenExternal: () -> Unit) {
     val c = DshTheme2.colors
-    val isImageFile = isImage(file)
-    val bitmap = remember(file) {
-        if (isImageFile) runCatching { BitmapFactory.decodeFile(file.absolutePath) }.getOrNull() else null
-    }
-    val text by produceState<String?>(initialValue = null, file) {
-        value = if (!isImageFile && isText(file)) {
-            runCatching {
-                file.bufferedReader().use { reader ->
-                    val buffer = CharArray(200_000)
-                    val read = reader.read(buffer)
-                    if (read <= 0) "" else String(buffer, 0, read)
+    val isImageFile = remember(file) { isImage(file) }
+    val isTextFile = remember(file) { !isImageFile && isText(file) }
+    val previewState by produceState<PreviewLoadState>(
+        initialValue = if (isImageFile || isTextFile) PreviewLoadState.Loading else PreviewLoadState.Unsupported,
+        file,
+    ) {
+        value = when {
+            isImageFile -> {
+                val decoded = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                    decodeSampledPreviewBitmap(file.absolutePath, maxSide = 1440)
                 }
-            }.getOrNull()
-        } else null
+                if (decoded != null) PreviewLoadState.Image(decoded) else PreviewLoadState.Unsupported
+            }
+            isTextFile -> {
+                val loaded = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                    runCatching {
+                        file.bufferedReader().use { reader ->
+                            val buffer = CharArray(200_000)
+                            val read = reader.read(buffer)
+                            if (read <= 0) "" else String(buffer, 0, read)
+                        }
+                    }.getOrNull()
+                }
+                if (loaded != null) PreviewLoadState.Text(loaded) else PreviewLoadState.Unsupported
+            }
+            else -> PreviewLoadState.Unsupported
+        }
+    }
+    androidx.compose.runtime.DisposableEffect(previewState) {
+        val bmp = (previewState as? PreviewLoadState.Image)?.bitmap
+        onDispose {
+            if (bmp != null && !bmp.isRecycled) bmp.recycle()
+        }
     }
 
     Dialog(onDismissRequest = onDismiss) {
@@ -247,14 +313,20 @@ private fun FilePreviewDialog(file: File, onDismiss: () -> Unit, onOpenExternal:
                 color = c.faint,
             )
             Spacer(Modifier.height(10.dp))
-            when {
-                bitmap != null -> ComposeImage(
-                    bitmap = bitmap.asImageBitmap(),
+            when (val state = previewState) {
+                PreviewLoadState.Loading -> Box(
+                    Modifier.fillMaxWidth().heightIn(min = 120.dp),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Text("正在加载预览…", style = MaterialTheme.typography.bodySmall, color = c.sub)
+                }
+                is PreviewLoadState.Image -> ComposeImage(
+                    bitmap = state.bitmap.asImageBitmap(),
                     contentDescription = file.name,
                     modifier = Modifier.fillMaxWidth().heightIn(max = 420.dp),
                     contentScale = ContentScale.Fit,
                 )
-                text != null -> Box(
+                is PreviewLoadState.Text -> Box(
                     Modifier
                         .fillMaxWidth()
                         .heightIn(max = 480.dp)
@@ -263,14 +335,14 @@ private fun FilePreviewDialog(file: File, onDismiss: () -> Unit, onOpenExternal:
                         .padding(10.dp),
                 ) {
                     Text(
-                        text?.ifBlank { "(空文件)" } ?: "",
+                        state.content.ifBlank { "(空文件)" },
                         style = MaterialTheme.typography.bodySmall,
                         fontFamily = FontFamily.Monospace,
                         color = c.text,
                         modifier = Modifier.verticalScroll(rememberScrollState()),
                     )
                 }
-                else -> Text(
+                PreviewLoadState.Unsupported -> Text(
                     "这个文件类型不能直接预览，可以交给系统应用打开。",
                     style = MaterialTheme.typography.bodySmall,
                     color = c.sub,
@@ -325,6 +397,17 @@ private fun humanSize(bytes: Long): String = when {
 
 private fun humanTime(ms: Long): String =
     SimpleDateFormat("MM-dd HH:mm", Locale.getDefault()).format(Date(ms))
+
+private fun decodeSampledPreviewBitmap(path: String, maxSide: Int): android.graphics.Bitmap? = runCatching {
+    val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+    BitmapFactory.decodeFile(path, bounds)
+    if (bounds.outWidth <= 0 || bounds.outHeight <= 0) return@runCatching null
+    var sample = 1
+    while (bounds.outWidth / sample > maxSide || bounds.outHeight / sample > maxSide) {
+        sample *= 2
+    }
+    BitmapFactory.decodeFile(path, BitmapFactory.Options().apply { inSampleSize = sample })
+}.getOrNull()
 
 private fun openExternally(context: android.content.Context, file: File) {
     val mime = MimeTypeMap.getSingleton()
