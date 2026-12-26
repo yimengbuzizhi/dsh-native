@@ -25,6 +25,8 @@ import xin.dshaa.nativeapp.device.floating.FloatingBallService
 class DshApplication : Application() {
     override fun onCreate() {
         super.onCreate()
+        // 尽早加载 Artefact 液态玻璃与弹性动效偏好，首帧即呈现用户配置的光学与壁纸参数。
+        runCatching { xin.dshaa.ui.design.glass.GlassSettings.load(this) }
         // 2026-11-24：崩溃循环自救。必须在任何插件加载之前判定（本方法先于 Activity/AppViewModel），
         // 60 秒内第 5 次启动 → 停用全部第三方插件，App 用内置实现起来，顶部横幅可一键恢复。
         runCatching { enterSafeModeIfCrashLooping() }

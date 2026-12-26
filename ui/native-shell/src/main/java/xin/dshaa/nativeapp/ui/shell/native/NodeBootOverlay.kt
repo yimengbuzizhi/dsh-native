@@ -39,17 +39,18 @@ import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.delay
-import xin.dshaa.ui.design.component.liquidGlass
+import xin.dshaa.ui.design.glass.Candy
+import xin.dshaa.ui.design.glass.ClearType
+import xin.dshaa.ui.design.glass.GlassCard
+import xin.dshaa.ui.design.glass.GlassLoader
+import xin.dshaa.ui.design.glass.GlassPill
+import xin.dshaa.ui.design.glass.RoundedRectangle
+import xin.dshaa.ui.design.glass.clear
 import xin.dshaa.ui.design.theme.DshTheme2
-import xin.dshaa.ui.design.theme.LiquidLevel
-import xin.dshaa.ui.design.theme.LiquidRadius
 import xin.dshaa.ui.shellapi.NodeBootProgressUi
 
 /**
- * docs/190-C：Node 启动小卡片（非模态、任何页面可见）。
- *
- * 用户拍板的四态：解压（真实条目百分比）/ 启动（含重启第 n 次）/ 已就绪（1s 后由 VM 自动隐藏）/
- * 失败（保持）。按钮「收起 / 取消启动 / 重试 / 查看日志」。不提供永久「不再提示」。
+ * docs/190-C：Node 启动小卡片（非模态、Artefact 液态玻璃浮卡）。
  */
 @Composable
 fun NodeBootOverlay(
@@ -61,9 +62,9 @@ fun NodeBootOverlay(
 ) {
     if (!progress.visible) return
     val c = DshTheme2.colors
+    val cl = clear
     var showLogs by remember(progress.startedAtMs) { mutableStateOf(progress.failed) }
     var nowMs by remember { mutableLongStateOf(System.currentTimeMillis()) }
-    // 启动中每 0.5s 刷新「已用 N 秒」；READY/FAILED 后不再跳。
     LaunchedEffect(progress.phase, progress.startedAtMs) {
         nowMs = System.currentTimeMillis()
         while (progress.busy) {
@@ -85,131 +86,134 @@ fun NodeBootOverlay(
             .padding(horizontal = 12.dp, vertical = 12.dp),
         contentAlignment = Alignment.BottomCenter,
     ) {
-        Column(
-            Modifier
-                .fillMaxWidth()
-                .liquidGlass(shape = RoundedCornerShape(LiquidRadius.xl), level = LiquidLevel.Panel)
-                .padding(horizontal = 14.dp, vertical = 12.dp),
+        GlassCard(
+            modifier = Modifier.fillMaxWidth(),
+            shape = RoundedRectangle(26.dp),
+            wash = cl.frost,
+            blur = 16.dp,
         ) {
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Icon(
-                    imageVector = when {
-                        progress.failed -> Icons.Rounded.ErrorOutline
-                        progress.ready -> Icons.Rounded.CheckCircle
-                        else -> Icons.Rounded.Memory
-                    },
-                    contentDescription = null,
-                    tint = when {
-                        progress.failed -> c.danger
-                        progress.ready -> c.success
-                        else -> c.brandBright
-                    },
-                    modifier = Modifier.size(18.dp),
-                )
-                Spacer(Modifier.width(8.dp))
-                Text(
-                    text = when (progress.phase) {
-                        "extracting" -> "准备 Node 运行时 · ${progress.percent}%"
-                        "starting" -> "启动 Node 宿主…"
-                        "restarting" -> "重启 Node 宿主（第 ${progress.attempt} 次）…"
-                        "ready" -> "Node 宿主已就绪"
-                        "failed" -> "Node 宿主启动失败"
-                        else -> "Node 宿主"
-                    },
-                    style = MaterialTheme.typography.titleSmall,
-                    color = c.text,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier.weight(1f),
-                )
-                Text(
-                    "已用 ${elapsedSec}s",
-                    style = MaterialTheme.typography.labelSmall,
-                    color = c.faint,
-                )
-            }
-
-            if (progress.busy) {
-                Spacer(Modifier.height(8.dp))
-                if (progress.phase == "extracting") {
-                    LinearProgressIndicator(
-                        progress = { (progress.percent.coerceIn(0, 100)) / 100f },
-                        modifier = Modifier.fillMaxWidth(),
-                        color = c.brandBright,
-                        trackColor = c.line,
+            Column(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 14.dp)) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    if (progress.busy) {
+                        GlassLoader(size = 22.dp, color = Candy.Sky)
+                    } else {
+                        Icon(
+                            imageVector = when {
+                                progress.failed -> Icons.Rounded.ErrorOutline
+                                progress.ready -> Icons.Rounded.CheckCircle
+                                else -> Icons.Rounded.Memory
+                            },
+                            contentDescription = null,
+                            tint = when {
+                                progress.failed -> Candy.Tomato
+                                progress.ready -> Candy.Lime
+                                else -> Candy.Sky
+                            },
+                            modifier = Modifier.size(19.dp),
+                        )
+                    }
+                    Spacer(Modifier.width(9.dp))
+                    Text(
+                        text = when (progress.phase) {
+                            "extracting" -> "准备 Node 运行时 · ${progress.percent}%"
+                            "starting" -> "启动 Node 宿主…"
+                            "restarting" -> "重启 Node 宿主（第 ${progress.attempt} 次）…"
+                            "ready" -> "Node 宿主已就绪"
+                            "failed" -> "Node 宿主启动失败"
+                            else -> "Node 宿主"
+                        },
+                        style = ClearType.BodyStrong,
+                        color = cl.ink,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f),
                     )
-                } else {
-                    LinearProgressIndicator(
-                        modifier = Modifier.fillMaxWidth(),
-                        color = c.brandBright,
-                        trackColor = c.line,
+                    Text("已用 ${elapsedSec}s", style = ClearType.Caption, color = cl.inkFaint)
+                }
+
+                if (progress.busy) {
+                    Spacer(Modifier.height(8.dp))
+                    if (progress.phase == "extracting") {
+                        LinearProgressIndicator(
+                            progress = { (progress.percent.coerceIn(0, 100)) / 100f },
+                            modifier = Modifier.fillMaxWidth(),
+                            color = Candy.Sky,
+                            trackColor = cl.line,
+                        )
+                    } else {
+                        LinearProgressIndicator(
+                            modifier = Modifier.fillMaxWidth(),
+                            color = Candy.Sky,
+                            trackColor = cl.line,
+                        )
+                    }
+                }
+
+                Spacer(Modifier.height(6.dp))
+                val detail = if (progress.failed) progress.error.ifBlank { progress.detail } else progress.detail
+                if (detail.isNotBlank()) {
+                    Text(
+                        detail,
+                        style = ClearType.Caption,
+                        color = if (progress.failed) Candy.Tomato else cl.inkSoft,
+                        maxLines = if (progress.failed) 4 else 2,
+                        overflow = TextOverflow.Ellipsis,
                     )
                 }
-            }
+                if (progress.phase == "extracting" && progress.percent < 100) {
+                    Text(
+                        "首次解压约 1.2GB（约 1 分钟），之后 1–3 秒。",
+                        style = ClearType.Caption,
+                        color = cl.inkFaint,
+                    )
+                }
 
-            Spacer(Modifier.height(6.dp))
-            val detail = when {
-                progress.failed -> progress.error.ifBlank { progress.detail }
-                progress.phase == "extracting" -> progress.detail
-                progress.ready -> progress.detail
-                else -> progress.detail
-            }
-            if (detail.isNotBlank()) {
-                Text(
-                    detail,
-                    style = MaterialTheme.typography.bodySmall,
-                    color = if (progress.failed) c.danger else c.sub,
-                    maxLines = if (progress.failed) 4 else 2,
-                    overflow = TextOverflow.Ellipsis,
-                )
-            }
-            if (progress.phase == "extracting" && progress.percent < 100) {
-                Text(
-                    "首次解压约 1.2GB（约 1 分钟），之后 1–3 秒。",
-                    style = MaterialTheme.typography.labelSmall,
-                    color = c.faint,
-                )
-            }
-
-            if (showLogs) {
-                Spacer(Modifier.height(6.dp))
-                Column(
-                    Modifier
-                        .fillMaxWidth()
-                        .heightIn(max = 132.dp)
-                        .verticalScroll(rememberScrollState()),
-                ) {
-                    if (logs.isEmpty()) {
-                        Text("还没有宿主日志。", style = MaterialTheme.typography.labelSmall, color = c.faint)
-                    } else {
-                        logs.takeLast(30).forEach { line ->
-                            Text(
-                                line,
-                                style = MaterialTheme.typography.labelSmall,
-                                fontFamily = FontFamily.Monospace,
-                                color = c.sub,
-                                maxLines = 3,
-                                overflow = TextOverflow.Ellipsis,
-                            )
+                if (showLogs) {
+                    Spacer(Modifier.height(6.dp))
+                    Column(
+                        Modifier
+                            .fillMaxWidth()
+                            .heightIn(max = 132.dp)
+                            .verticalScroll(rememberScrollState()),
+                    ) {
+                        if (logs.isEmpty()) {
+                            Text("还没有宿主日志。", style = ClearType.Caption, color = cl.inkFaint)
+                        } else {
+                            logs.takeLast(30).forEach { line ->
+                                Text(
+                                    line,
+                                    style = ClearType.Mono,
+                                    color = cl.inkSoft,
+                                    maxLines = 3,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                            }
                         }
                     }
                 }
-            }
 
-            Row(
-                Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.End,
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                TextButton(onClick = onDismiss) { Text("收起", color = c.sub) }
-                TextButton(onClick = { showLogs = !showLogs }) {
-                    Text(if (showLogs) "收起日志" else "查看日志", color = c.brandBright)
-                }
-                if (progress.busy) {
-                    TextButton(onClick = onStop) { Text("取消启动", color = c.danger) }
-                }
-                if (progress.failed) {
-                    TextButton(onClick = onRetry) { Text("重试", color = c.brandBright) }
+                Spacer(Modifier.height(8.dp))
+                Row(
+                    Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.End),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    GlassPill(onClick = onDismiss, height = 34.dp, horizontalPadding = 12.dp) {
+                        Text("收起", style = ClearType.Caption, color = cl.ink)
+                    }
+                    GlassPill(onClick = { showLogs = !showLogs }, height = 34.dp, horizontalPadding = 12.dp) {
+                        Text(if (showLogs) "收起日志" else "日志", style = ClearType.Caption, color = Candy.Sky)
+                    }
+                    if (progress.busy) {
+                        GlassPill(onClick = onStop, tint = Candy.Tomato, height = 34.dp, horizontalPadding = 12.dp) {
+                            Text("取消", style = ClearType.Caption, color = androidx.compose.ui.graphics.Color.White)
+                        }
+                    }
+                    if (progress.failed) {
+                        GlassPill(onClick = onRetry, tint = c.brand, height = 34.dp, horizontalPadding = 12.dp) {
+                            Text("重试", style = ClearType.Caption, color = androidx.compose.ui.graphics.Color.White)
+                        }
+                    }
                 }
             }
         }

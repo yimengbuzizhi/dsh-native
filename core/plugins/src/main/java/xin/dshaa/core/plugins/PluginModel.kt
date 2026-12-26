@@ -50,6 +50,8 @@ data class PluginManifest(
      * 用户在导入确认里可以改，最终写进 [PluginRecord.ownership]。
      */
     val ownership: String = PluginOwnership.NATIVE,
+    /** DSH `ctx.webServer.register` 登记的 HTTP 路由路径（精确或前缀）；有路由的插件常驻。 */
+    val webRoutes: List<String> = emptyList(),
 )
 
 /** 插件注册的一句提示词段（DSH `ctx.systemPrompt.section`）。 */
@@ -428,6 +430,8 @@ data class PluginDryRun(
     val effects: List<String> = emptyList(),
     /** M83：`ctx.on` 登记的事件名。 */
     val subscriptions: List<String> = emptyList(),
+    /** DSH `ctx.webServer.register` 登记的 HTTP 路由路径（精确或前缀）。 */
+    val webRoutes: List<String> = emptyList(),
 )
 
 /**
@@ -557,6 +561,8 @@ data class PluginRecord(
      * 旧记录没有这个键 → 按原生处理（不重装、不迁移、不改开关）。
      */
     val ownership: String = PluginOwnership.NATIVE,
+    /** DSH `ctx.webServer.register` 登记的 HTTP 路由路径（精确或前缀）；有路由的插件常驻。 */
+    val webRoutes: List<String> = emptyList(),
 )
 
 /**
@@ -830,6 +836,7 @@ class PluginRegistryFile(private val file: File) {
                     ownership = obj.string("ownership")
                         ?.takeIf { it == PluginOwnership.NODE || it == PluginOwnership.NATIVE }
                         ?: PluginOwnership.NATIVE,
+                    webRoutes = obj.stringList("webRoutes"),
                 )
                 // M87-G 迁移：旧记录没有 contributions，按 0.3.4 的字段补出脚本/客户端/预设，
                 // 并把 irFormat 标成 legacy-js；不重装、不改开关、id/权限/角色不变。
@@ -1201,6 +1208,9 @@ class PluginRegistryFile(private val file: File) {
                                     // docs/188 P4：归属只写非默认值，旧清单保持原样。
                                     if (record.ownership != PluginOwnership.NATIVE) {
                                         put("ownership", record.ownership)
+                                    }
+                                    if (record.webRoutes.isNotEmpty()) {
+                                        put("webRoutes", buildJsonArray { record.webRoutes.forEach { add(JsonPrimitive(it)) } })
                                     }
                                 },
                             )

@@ -69,6 +69,58 @@ data class PluginServiceEntry(
 object PluginServices {
 
     /**
+     * DSH 宿主内建服务名集合：原生 DSH 插件通过 `export const inject = ['webServer', 'sessions', ...]`
+     * 或 `ctx.inject([...])` 声明这些核心宿主服务时，视为由宿主满足，不误报「缺少服务」。
+     */
+    val BUILTIN_HOST_SERVICES: Set<String> = setOf(
+        "webServer",
+        "webserver",
+        "sessions",
+        "session",
+        "sessionProjections",
+        "skills",
+        "tools",
+        "systemPrompt",
+        "prompt",
+        "commands",
+        "settings",
+        "workspaces",
+        "workspaceRegistry",
+        "agents",
+        "subagents",
+        "jobs",
+        "llm",
+        "ui",
+        "storage",
+        "fs",
+        "http",
+        "shell",
+        "locale",
+        "theme",
+        "translator",
+        "credentials",
+        "connection",
+        "compaction",
+        "logger",
+        "config",
+        "primitive",
+        "capability",
+        "whale",
+        "notifications",
+        "events",
+        "schedules",
+        "goals",
+        "memory",
+        "conversation",
+        "remote",
+        "sidebarRight",
+        "uiWorkspace",
+        "webUiSettings",
+        "configForms",
+        "modules",
+    )
+
+    /**
      * 从插件清单解析依赖图。只看向**已启用**的插件：停用的插件不提供服务，也不报缺依赖
      * （停用的插件不参与运行，插件页不把它标红）。
      */
@@ -86,12 +138,13 @@ object PluginServices {
             if (record.injects.isEmpty()) return@forEach
             val list = record.injects.map { dep ->
                 val provider = providers[dep.name]
+                val hostBuiltin = provider == null && dep.name in BUILTIN_HOST_SERVICES
                 PluginServiceEdge(
                     name = dep.name,
                     optional = dep.optional,
-                    providerId = provider?.ownerId,
-                    providerName = provider?.ownerName,
-                    satisfied = provider != null || dep.optional,
+                    providerId = provider?.ownerId ?: if (hostBuiltin) "host" else null,
+                    providerName = provider?.ownerName ?: if (hostBuiltin) "DSH 宿主" else null,
+                    satisfied = provider != null || hostBuiltin || dep.optional,
                 )
             }
             edges[record.id] = list
@@ -290,7 +343,8 @@ object PluginCapabilities {
         PluginCapability("ui.view", "注册视图（预留项）", "ctx.ui.registerView(...)", permission = "ui", implemented = false, note = "真实 DSH 包（app.asar）里搜不到 ui.registerView/registerView，这不是上游 API；保留为未实现的预留项，要做视图扩展时再定鲸歌自有协议（别假装已实现）"),
         PluginCapability("llm.register", "注册模型供应商", "ctx.llm.register({id, label, protocol, baseUrl, apiKey, model, stream?})", note = "无 stream = 配置式（宿主包装成内置 Anthropic/OpenAI 通道）；带 stream = 插件在常驻运行时里自己产出模型回合：stream(request, emit) 里 emit('片段') 是逐 token 文本，返回 {text, toolCalls, stopReason, usage} 可让模型发起工具调用（宿主折成 tool_use 块，走宿主工具回合与工具卡）"),
         PluginCapability("session.projections", "会话投影", "ctx.sessionProjections.register({key, stateVersion, init, apply, wire})", note = "常驻 JS 运行时：宿主每提交一条会话事件就回调 apply 折叠一次，wire.view 的结果落盘可查；apply/init/view 必须同步"),
-        PluginCapability("client.ui", "Web UI 插件（dsh.client）", "package.json → dsh.client", note = "独立 WebView 窗口，插件自己的前端"),
+        PluginCapability("client.ui", "Web UI 插件（dsh.client）", "package.json → dsh.client", note = "应用内嵌与独立悬浮 WebView 宿主，完整支持 @deepseek-ai/dsh-client-* 模块与全槽位"),
+        PluginCapability("webServer.register", "插件 HTTP 服务路由", "ctx.webServer.register({kind, path, handler})", note = "常驻 JS 运行时原生路由，客户端 WebView fetch('/...') 直连插件 handler"),
         PluginCapability("ui.loading", "注册启动加载页", "ctx.ui.registerLoading({id,label,tree})", permission = "ui", note = "loading/v1：静态受限 Surface 快照，冷启动不运行 JS；只读 boot.phase/message/elapsed，无输入、网络或宿主动作"),
         PluginCapability("ui.shell", "注册界面壳", "ctx.ui.registerShell({id,label,backend,mount,onState,onAction,onEvent})", permission = "ui", note = "shell/v1：Surface 树或 WebView HTML；启用与选中分开，支持离屏数据验证"),
         PluginCapability("agent.register", "注册回合", "ctx.agent.register({id,label,run})", permission = "agent", note = "agent/v1：纯文本回合；notify/status/abort/tools.names 可用，tools.invoke/llm.stream/storage.append 仍 UNSUPPORTED"),

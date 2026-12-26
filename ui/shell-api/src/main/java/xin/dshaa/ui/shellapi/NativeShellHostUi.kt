@@ -16,4 +16,8 @@ interface NativeShellHostUi {
 
     /** 打开插件独立页（宿主 Activity；抽屉「插件页面」入口用）。 */
     fun openPluginPage(context: android.content.Context, record: xin.dshaa.core.plugins.PluginRecord, routeId: String)
+
+    /** 应用内渲染原生 DeepSeek Harness 客户端插件槽位（无需 Android 悬浮窗系统权限）。 */
+    @Composable
+    fun ClientPluginSlot(slotFilter: String) {}
 }

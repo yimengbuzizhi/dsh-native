@@ -19,6 +19,10 @@
     @android.webkit.JavascriptInterface <methods>;
 }
 
+# Keep Liquid Glass backdrop & shapes classes (AGSL shaders & Compose modifier nodes)
+-keep class com.kyant.backdrop.** { *; }
+-keep class com.kyant.shapes.** { *; }
+
 # Keep Shizuku & Shower AIDL/Binder interfaces and providers
 -keep class * extends android.os.Binder { *; }
 -keep class * implements android.os.IInterface { *; }

@@ -9,7 +9,7 @@ android {
     compileSdk = 34
 
     defaultConfig {
-        minSdk = 24
+        minSdk = 26
     }
 
     buildFeatures {
@@ -31,6 +31,8 @@ kotlin {
 dependencies {
     val composeBom = platform("androidx.compose:compose-bom:2024.09.03")
     api(composeBom)
+    api(project(":thirdparty:backdrop"))
+    api("androidx.activity:activity-compose:1.9.2")
     api("androidx.compose.ui:ui")
     api("androidx.compose.ui:ui-graphics")
     api("androidx.compose.ui:ui-tooling-preview")

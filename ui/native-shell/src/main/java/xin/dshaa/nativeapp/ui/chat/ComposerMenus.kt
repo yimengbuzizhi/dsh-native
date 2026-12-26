@@ -1,8 +1,9 @@
 package xin.dshaa.nativeapp.ui.chat
 
+import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.animateColorAsState
-import androidx.compose.animation.core.tween
+import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
@@ -18,17 +19,15 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.imePadding
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.KeyboardArrowDown
-import androidx.compose.material.icons.rounded.KeyboardArrowUp
-import androidx.compose.material3.Card
-import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
@@ -39,25 +38,30 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.TransformOrigin
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.window.Popup
-import androidx.compose.ui.window.PopupProperties
+import androidx.compose.ui.util.lerp
+import com.kyant.backdrop.floatingLayer
+import xin.dshaa.ui.design.glass.Fluid
+import xin.dshaa.ui.design.glass.GlassMotion
+import xin.dshaa.ui.design.glass.GlassOverlay
+import xin.dshaa.ui.design.glass.LocalOverlayPresence
+import xin.dshaa.ui.design.glass.MenuCard
+import xin.dshaa.ui.design.glass.RoundedRectangle
+import xin.dshaa.ui.design.glass.clear
+import xin.dshaa.ui.design.glass.flatWash
+import xin.dshaa.ui.design.glass.pressable
+import xin.dshaa.ui.design.glass.rememberOverlayAppear
 import xin.dshaa.ui.design.theme.DshTheme2
-import xin.dshaa.ui.design.theme.wash
 
 /**
- * 输入栏的浮层菜单（M60，逐项照 Operit `AgentModelSelectorPopup` / `AgentExtraSettingsPopup`）。
- *
- * 关键几何（AgentChatInputSection.kt:1550-1595、2289-2334）：
- * - `Popup(alignment = TopStart, focusable)` 里铺一层 `fillMaxSize` 的透明点击层，点外面关闭；
- * - 卡片 `BottomEnd` 对齐，`padding(bottom = 44.dp, end = 12.dp)`（正好浮在输入栏上方）；
- * - 宽 300.dp、`heightIn(max = 420.dp)`、圆角 8.dp、elevation 4.dp，内容 `verticalScroll`；
- * - 分组头是「标题 + 值 + 上下箭头」，点一下原地展开，不是跳页面、也不是底部弹层。
- *
- * 鲸歌原来的 `ModalSheet` 是底部弹层，结构对不上，已由本文件替换。
+ * 输入栏的液态玻璃浮层菜单：
+ * 依托 Artefact [GlassOverlay] + [MenuCard] 绘制真实折射透镜卡，从右下角弹簧展开，
+ * 分组头支持液态果冻按压与平滑旋转指示箭头。
  */
 @Composable
 fun ComposerMenuPopup(
@@ -66,21 +70,20 @@ fun ComposerMenuPopup(
     content: @Composable ColumnScope.() -> Unit,
 ) {
     if (!visible) return
-    val c = DshTheme2.colors
+    val c = clear
     val dismissInteraction = remember { MutableInteractionSource() }
     val cardInteraction = remember { MutableInteractionSource() }
-    Popup(
-        alignment = Alignment.TopStart,
-        onDismissRequest = onDismiss,
-        properties = PopupProperties(
-            focusable = true,
-            dismissOnBackPress = true,
-            dismissOnClickOutside = false,
-        ),
-    ) {
+    GlassOverlay(animatesOut = true) {
+        val leaving = LocalOverlayPresence.current?.leaving == true
+        BackHandler(enabled = !leaving, onBack = onDismiss)
+        val appear = rememberOverlayAppear(enter = GlassMotion.unfold(), exit = Fluid.dismiss())
         Box(
             Modifier
                 .fillMaxSize()
+                .imePadding()
+                .navigationBarsPadding()
+                .graphicsLayer { alpha = appear.value.coerceIn(0f, 1f) }
+                .background(Color.Black.copy(alpha = if (c.dark) 0.24f else 0.12f))
                 .clickable(
                     interactionSource = dismissInteraction,
                     indication = null,
@@ -88,24 +91,31 @@ fun ComposerMenuPopup(
                 ),
             contentAlignment = Alignment.BottomEnd,
         ) {
-            Card(
-                Modifier
-                    .padding(bottom = 44.dp, end = 12.dp)
-                    .width(300.dp)
-                    .heightIn(max = 420.dp)
+            MenuCard(
+                modifier = Modifier
+                    .padding(bottom = 78.dp, end = 12.dp)
+                    .width(314.dp)
+                    .heightIn(max = 460.dp)
+                    .floatingLayer {
+                        val p = appear.value
+                        val s = lerp(0.86f, 1f, p)
+                        scaleX = s
+                        scaleY = s
+                        translationY = (1f - p) * 20.dp.toPx()
+                        alpha = p.coerceIn(0f, 1f)
+                        transformOrigin = TransformOrigin(0.88f, 1f)
+                    }
                     .clickable(
                         interactionSource = cardInteraction,
                         indication = null,
                         onClick = {},
                     ),
-                shape = RoundedCornerShape(8.dp),
-                colors = CardDefaults.cardColors(containerColor = c.panel),
-                elevation = CardDefaults.cardElevation(defaultElevation = 4.dp),
+                shape = RoundedRectangle(26.dp),
             ) {
                 Column(
                     Modifier
                         .fillMaxWidth()
-                        .padding(vertical = 4.dp)
+                        .padding(vertical = 8.dp, horizontal = 4.dp)
                         .verticalScroll(rememberScrollState()),
                     content = content,
                 )
@@ -114,7 +124,7 @@ fun ComposerMenuPopup(
     }
 }
 
-/** 分组头：`图标 标题  值  ⌃/⌄`（Operit `AgentSettingsGroupHeader`，1618-1672）。 */
+/** 分组头：`图标 标题  值  ⌄`（弹簧按压 + 箭头顺滑旋转）。 */
 @Composable
 fun ComposerMenuGroupHeader(
     title: String,
@@ -125,34 +135,39 @@ fun ComposerMenuGroupHeader(
 ) {
     val c = DshTheme2.colors
     val background by animateColorAsState(
-        targetValue = if (expanded) c.brand.copy(alpha = 0.08f) else Color.Transparent,
-        animationSpec = tween(160),
+        targetValue = if (expanded) c.brand.copy(alpha = 0.12f) else Color.Transparent,
+        animationSpec = Fluid.quick(),
         label = "group-bg",
+    )
+    val rotation by animateFloatAsState(
+        targetValue = if (expanded) 180f else 0f,
+        animationSpec = Fluid.quick(),
+        label = "group-arrow",
     )
     Row(
         Modifier
             .fillMaxWidth()
-            .padding(horizontal = 6.dp, vertical = 1.dp)
-            .clip(RoundedCornerShape(8.dp))
+            .padding(horizontal = 6.dp, vertical = 2.dp)
+            .clip(RoundedRectangle(14.dp))
             .background(background)
-            .heightIn(min = 38.dp)
-            .clickable(onClick = onToggle)
-            .padding(horizontal = 8.dp),
+            .heightIn(min = 42.dp)
+            .pressable(onToggle, pressedScale = 0.97f)
+            .padding(horizontal = 10.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         if (icon != null) {
             Icon(
                 icon,
                 null,
-                tint = if (expanded) c.brand else c.sub.copy(alpha = 0.7f),
-                modifier = Modifier.size(16.dp),
+                tint = if (expanded) c.brand else c.sub.copy(alpha = 0.8f),
+                modifier = Modifier.size(17.dp),
             )
-            Spacer(Modifier.width(8.dp))
+            Spacer(Modifier.width(9.dp))
         }
         Text(
             title,
             style = MaterialTheme.typography.bodySmall,
-            fontWeight = FontWeight.Medium,
+            fontWeight = FontWeight.SemiBold,
             color = if (expanded) c.brandBright else c.text,
         )
         Spacer(Modifier.width(8.dp))
@@ -160,48 +175,48 @@ fun ComposerMenuGroupHeader(
             value,
             style = MaterialTheme.typography.labelSmall,
             color = if (expanded) c.brandBright else c.sub,
-            fontWeight = FontWeight.Bold,
+            fontWeight = FontWeight.Medium,
             maxLines = 2,
             overflow = TextOverflow.Ellipsis,
             modifier = Modifier.weight(1f),
         )
         Icon(
-            if (expanded) Icons.Rounded.KeyboardArrowUp else Icons.Rounded.KeyboardArrowDown,
+            Icons.Rounded.KeyboardArrowDown,
             null,
-            modifier = Modifier.size(18.dp),
-            tint = if (expanded) c.brand else c.sub.copy(alpha = 0.7f),
+            modifier = Modifier.size(18.dp).graphicsLayer { rotationZ = rotation },
+            tint = if (expanded) c.brand else c.sub.copy(alpha = 0.75f),
         )
     }
 }
 
-/** 展开动画容器（180ms 展开 / 150ms 收起，避免整卡跳一下）。 */
+/** 展开动画容器（UIKit 弹簧曲线，收放丝滑）。 */
 @Composable
 fun ComposerMenuExpansion(expanded: Boolean, content: @Composable ColumnScope.() -> Unit) {
     AnimatedVisibility(
         visible = expanded,
-        enter = expandVertically(animationSpec = tween(180)) + fadeIn(animationSpec = tween(140)),
-        exit = shrinkVertically(animationSpec = tween(150)) + fadeOut(animationSpec = tween(110)),
+        enter = expandVertically(animationSpec = Fluid.quick()) + fadeIn(animationSpec = Fluid.fade()),
+        exit = shrinkVertically(animationSpec = Fluid.quick()) + fadeOut(animationSpec = Fluid.fade()),
     ) {
         Column(Modifier.fillMaxWidth(), content = content)
     }
 }
 
-/** 展开区：淡色卡片 + 1dp 描边（Operit `AgentToolsPermissionGroupItem` 的展开容器）。 */
+/** 展开区：毛玻璃柔底卡 + 顶部折射高光边。 */
 @Composable
 fun ComposerMenuGroupBody(content: @Composable ColumnScope.() -> Unit) {
-    val c = DshTheme2.colors
-    Column(Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 3.dp)) {
-        Card(
-            colors = CardDefaults.cardColors(containerColor = c.surfaceAlt.wash(0.55f)),
-            shape = RoundedCornerShape(8.dp),
-            border = androidx.compose.foundation.BorderStroke(1.dp, c.line.wash(0.6f)),
-        ) {
-            Column(Modifier.fillMaxWidth().padding(vertical = 3.dp), content = content)
-        }
+    val g = clear
+    Column(Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 4.dp)) {
+        Column(
+            Modifier
+                .fillMaxWidth()
+                .flatWash(RoundedRectangle(16.dp), tint = g.glass)
+                .padding(vertical = 4.dp),
+            content = content,
+        )
     }
 }
 
-/** 菜单里的普通行（标题 + 值/说明 + 可选箭头）。 */
+/** 菜单里的普通行（标题 + 值/说明 + 可选箭头），带果冻按压触感。 */
 @Composable
 fun ComposerMenuRow(
     title: String,
@@ -215,12 +230,13 @@ fun ComposerMenuRow(
     Row(
         Modifier
             .fillMaxWidth()
-            .then(if (onClick != null) Modifier.clickable(onClick = onClick) else Modifier)
-            .padding(horizontal = 12.dp, vertical = 9.dp),
+            .clip(RoundedRectangle(12.dp))
+            .then(if (onClick != null) Modifier.pressable(onClick, pressedScale = 0.97f) else Modifier)
+            .padding(horizontal = 12.dp, vertical = 10.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Column(Modifier.weight(1f)) {
-            Text(title, style = MaterialTheme.typography.bodySmall, color = color ?: c.text)
+            Text(title, style = MaterialTheme.typography.bodySmall, fontWeight = FontWeight.Medium, color = color ?: c.text)
             if (subtitle.isNotBlank()) {
                 Text(
                     subtitle,

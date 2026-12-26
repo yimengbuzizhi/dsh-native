@@ -6,6 +6,7 @@ import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.jsonObject
 import java.io.File
+import java.util.concurrent.ConcurrentHashMap
 
 /**
  * DSH 插件 `dsh.client`（浏览器半侧）的入口解析（M70）。
@@ -59,15 +60,18 @@ object PluginClientEntry {
         val root = runCatching { json.parseToJsonElement(manifest.readText(Charsets.UTF_8)).jsonObject }
             .getOrNull() ?: return Result.Unsupported("${manifest.name} 不是合法 JSON")
         val dsh = root["dsh"] as? JsonObject
-            ?: return Result.Unsupported("清单没有 dsh 段")
-        val client = dsh["client"] as? JsonObject
-            ?: return Result.Unsupported("清单没有 dsh.client（不是 UI 插件）")
-        val platform = (client["platform"] as? JsonPrimitive)?.contentOrNull?.trim()?.lowercase()
+        val client = dsh?.get("client") as? JsonObject
+        val hasClientBool = (dsh?.get("client") as? JsonPrimitive)?.contentOrNull == "true"
+        val exportedClient = clientExport(root)
+        if (client == null && !hasClientBool && exportedClient == null) {
+            return Result.Unsupported("清单没有 dsh.client 或 exports[\"./client\"]（不是 UI 插件）")
+        }
+        val platform = (client?.get("platform") as? JsonPrimitive)?.contentOrNull?.trim()?.lowercase()
         if (!platform.isNullOrEmpty() && platform != "web") {
             return Result.Unsupported("dsh.client.platform=$platform，不是 web")
         }
 
-        val declared = clientExport(root) ?: clientEntry(client)
+        val declared = exportedClient ?: client?.let { clientEntry(it) }
         if (declared != null) {
             val entry = safeEntry(rootDir, declared)
                 ?: return Result.Unsupported("清单声明的入口越界或路径不合法：$declared")
@@ -112,4 +116,65 @@ object PluginClientEntry {
     private fun clientEntry(client: JsonObject): String? =
         (client["entry"] as? JsonPrimitive)?.contentOrNull
             ?.trim()?.takeIf { it.isNotEmpty() }
+
+    /** 全部已知 DeepSeek Harness 客户端槽位名（用于按需在应用内挂载，避免空跑 WebView）。 */
+    val KNOWN_CLIENT_SLOTS: List<String> = listOf(
+        "shell.overlay",
+        "main",
+        "sidebar.footer.action",
+        "sidebar.panellist",
+        "sidebar.right.pane.tab",
+        "sidebar.right.pane.tab.title",
+        "conversation.composer.dock",
+        "conversation.input.right",
+        "conversation.session.header.utilities",
+        "conversation.view",
+        "settings.section",
+        "settings.plugin.item",
+        "settings.plugins.tab",
+        "plugins.bundle.config",
+        "drawer.items",
+        "chat.composer.dock",
+        "settings.rows",
+    )
+
+    private data class SlotScanKey(val path: String, val mtime: Long, val length: Long)
+
+    private val slotCache = ConcurrentHashMap<SlotScanKey, Set<String>>()
+
+    /**
+     * 静态扫描客户端入口文件声明的槽位集合（带 `(path, mtime, length)` 缓存）。
+     * 只扫描前 2MB 文本（真实插件入口通常 2KB–500KB），零执行开销，确保只在真正声明了该槽位的
+     * 页面位置挂载 WebView。
+     */
+    fun detectSlots(pluginDir: File, entry: String): Set<String> {
+        val file = runCatching { File(pluginDir, entry).canonicalFile }.getOrNull() ?: return emptySet()
+        if (!file.isFile) return emptySet()
+        val key = SlotScanKey(file.path, file.lastModified(), file.length())
+        slotCache[key]?.let { return it }
+        val maxBytes = 2 * 1024 * 1024
+        val text = runCatching {
+            file.inputStream().use { input ->
+                val len = file.length().coerceAtMost(maxBytes.toLong()).toInt()
+                val buf = ByteArray(len)
+                var off = 0
+                while (off < len) {
+                    val n = input.read(buf, off, len - off)
+                    if (n <= 0) break
+                    off += n
+                }
+                String(buf, 0, off, Charsets.UTF_8)
+            }
+        }.getOrDefault("")
+        val found = LinkedHashSet<String>()
+        for (slot in KNOWN_CLIENT_SLOTS) {
+            if (text.contains("\"$slot\"") || text.contains("'$slot'") || text.contains("`$slot`")) {
+                found += slot
+            }
+        }
+        val result = found.toSet()
+        if (slotCache.size > 128) slotCache.clear()
+        slotCache[key] = result
+        return result
+    }
 }

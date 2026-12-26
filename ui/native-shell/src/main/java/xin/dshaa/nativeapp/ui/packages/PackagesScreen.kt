@@ -2,6 +2,17 @@ package xin.dshaa.nativeapp.ui.packages
 import xin.dshaa.ui.design.component.dshTopBarSurface
 
 import xin.dshaa.ui.design.component.liquidGlass
+import xin.dshaa.ui.design.glass.Candy
+import xin.dshaa.ui.design.glass.Capsule
+import xin.dshaa.ui.design.glass.ClearType
+import xin.dshaa.ui.design.glass.GlassBackButton
+import xin.dshaa.ui.design.glass.GlassCircle
+import xin.dshaa.ui.design.glass.GlassIcon
+import xin.dshaa.ui.design.glass.GlassTab
+import xin.dshaa.ui.design.glass.GlassTabs
+import xin.dshaa.ui.design.glass.GlassToggle
+import xin.dshaa.ui.design.glass.HeaderButtonSize
+import xin.dshaa.ui.design.glass.glassBar
 import xin.dshaa.ui.design.theme.LiquidLevel
 import xin.dshaa.ui.design.theme.LiquidRadius
 import androidx.compose.ui.graphics.RectangleShape
@@ -277,95 +288,79 @@ fun PackagesScreen(
 
     Box(Modifier.fillMaxSize().background(Color.Transparent)) {
         Column(Modifier.fillMaxSize()) {
-            // ---- 顶栏：返回 / 标题 / 搜索 / 刷新 ----
+            // ---- 顶栏：Artefact 浮空液态玻璃导航 + 状态胶囊 + 搜索/刷新玻璃圆钮 ----
             Row(
                 Modifier
                     .fillMaxWidth()
-                    .dshTopBarSurface()
-                    .padding(horizontal = 12.dp, vertical = 10.dp),
+                    .statusBarsPadding()
+                    .padding(horizontal = 12.dp, vertical = 8.dp),
                 verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
             ) {
-                Box(
-                    Modifier.size(40.dp).clip(CircleShape).clickable { onBack() },
-                    contentAlignment = Alignment.Center,
+                GlassBackButton(onBack = onBack)
+                Column(
+                    Modifier
+                        .weight(1f)
+                        .heightIn(min = HeaderButtonSize)
+                        .glassBar(Capsule)
+                        .padding(horizontal = 16.dp, vertical = 5.dp),
+                    verticalArrangement = Arrangement.Center,
                 ) {
-                    Icon(Icons.Rounded.ArrowBack, "返回", tint = c.text, modifier = Modifier.size(23.dp))
-                }
-                Spacer(Modifier.width(4.dp))
-                Column(Modifier.weight(1f)) {
                     Text(
                         "包管理",
-                        style = MaterialTheme.typography.titleLarge,
-                        fontWeight = FontWeight.SemiBold,
+                        style = ClearType.BodyStrong,
                         color = c.text,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
                     )
                     Text(
                         "插件 ${plugins.size} · 包 ${operitPackages.size} · 技能 ${skills.size} · MCP ${mcpServers.size}" +
                             if (!skillsComplete) " · 技能发现不完整" else "",
                         style = MaterialTheme.typography.labelSmall,
                         color = c.faint,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
                     )
                 }
-                Box(
-                    Modifier.size(40.dp).clip(CircleShape).clickable {
+                GlassCircle(
+                    onClick = {
                         searchOpen = !searchOpen
                         if (!searchOpen) query = ""
                     },
-                    contentAlignment = Alignment.Center,
+                    size = HeaderButtonSize,
+                    tint = if (searchOpen) c.brand else Color.Unspecified,
+                    label = if (searchOpen) "关闭搜索" else "搜索",
                 ) {
-                    Icon(
-                        if (searchOpen) Icons.Rounded.Close else Icons.Rounded.Search,
-                        if (searchOpen) "关闭搜索" else "搜索",
-                        tint = if (searchOpen) c.brand else c.sub,
-                        modifier = Modifier.size(21.dp),
-                    )
+                    GlassIcon(if (searchOpen) Icons.Rounded.Close else Icons.Rounded.Search, null, Modifier.size(19.dp))
                 }
-                Box(
-                    Modifier.size(40.dp).clip(CircleShape).clickable {
+                GlassCircle(
+                    onClick = {
                         onRefreshPlugins()
                         onRefreshSkills()
                     },
-                    contentAlignment = Alignment.Center,
+                    size = HeaderButtonSize,
+                    label = "刷新",
                 ) {
-                    Icon(Icons.Rounded.Refresh, "刷新", tint = c.sub, modifier = Modifier.size(21.dp))
+                    GlassIcon(Icons.Rounded.Refresh, null, Modifier.size(19.dp))
                 }
             }
 
-            // ---- Tab（Operit：插件 / 包 / 技能 / MCP，这里去掉没有数据层的「包」）----
-            TabRow(
-                selectedTabIndex = tab.ordinal,
-                containerColor = c.panel,
-                contentColor = c.brand,
-                divider = { HorizontalDivider(color = c.line2) },
-            ) {
-                PackageTab.entries.forEach { item ->
-                    val selected = tab == item
-                    Tab(
-                        selected = selected,
-                        onClick = {
-                            tab = item
-                            query = ""
-                        },
-                        modifier = Modifier.height(48.dp),
-                    ) {
-                        Row(verticalAlignment = Alignment.CenterVertically) {
-                            Icon(
-                                item.icon,
-                                null,
-                                modifier = Modifier.size(16.dp),
-                                tint = if (selected) c.brand else c.sub,
-                            )
-                            Spacer(Modifier.width(6.dp))
-                            Text(
-                                item.label,
-                                style = MaterialTheme.typography.bodySmall,
-                                color = if (selected) c.brand else c.sub,
-                                maxLines = 1,
-                            )
-                        }
-                    }
-                }
-            }
+            // ---- 可拖拽液态玻璃胶囊分段标签 ----
+            val tabColors = listOf(Candy.Sky, Candy.Mint, Candy.Grape, Candy.Tangerine)
+            GlassTabs(
+                tabs = PackageTab.entries.mapIndexed { idx, item ->
+                    GlassTab(item.label, item.icon, tabColors[idx % tabColors.size])
+                },
+                selected = tab.ordinal,
+                onSelect = { idx ->
+                    tab = PackageTab.entries[idx]
+                    query = ""
+                },
+                height = 50.dp,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 16.dp, vertical = 4.dp),
+            )
 
             if (searchOpen) {
                 OutlinedTextField(
@@ -792,16 +787,10 @@ private fun PluginRow(
                     overflow = TextOverflow.Ellipsis,
                 )
             }
-            Switch(
+            GlassToggle(
                 checked = record.enabled,
-                onCheckedChange = onToggle,
-                modifier = Modifier.size(width = 32.dp, height = 20.dp),
-                colors = SwitchDefaults.colors(
-                    checkedThumbColor = c.brand,
-                    checkedTrackColor = c.brandSoft,
-                    uncheckedThumbColor = c.faint,
-                    uncheckedTrackColor = c.surfaceAlt,
-                ),
+                onChange = onToggle,
+                accent = c.brand,
             )
         }
     }
@@ -892,17 +881,11 @@ private fun OperitPackageRow(
                     )
                 }
             }
-            Switch(
+            GlassToggle(
                 checked = installed?.enabled == true,
-                onCheckedChange = onToggle,
+                onChange = onToggle,
                 enabled = !busy,
-                modifier = Modifier.size(width = 32.dp, height = 20.dp),
-                colors = SwitchDefaults.colors(
-                    checkedThumbColor = c.brand,
-                    checkedTrackColor = c.brandSoft,
-                    uncheckedThumbColor = c.faint,
-                    uncheckedTrackColor = c.surfaceAlt,
-                ),
+                accent = c.brand,
             )
         }
     }
@@ -1062,16 +1045,10 @@ private fun SkillRow(
                 )
             }
             // M81（用户 2026-11-12：技能要有开关，像 MCP 一样；内置技能没有垃圾桶）
-            Switch(
+            GlassToggle(
                 checked = enabled,
-                onCheckedChange = onToggle,
-                modifier = Modifier.size(width = 32.dp, height = 20.dp),
-                colors = SwitchDefaults.colors(
-                    checkedThumbColor = c.brand,
-                    checkedTrackColor = c.brandSoft,
-                    uncheckedThumbColor = c.faint,
-                    uncheckedTrackColor = c.surfaceAlt,
-                ),
+                onChange = onToggle,
+                accent = c.brand,
             )
             if (canDelete) {
                 Spacer(Modifier.width(4.dp))
@@ -1131,16 +1108,10 @@ private fun McpRow(
                     color = c.faint,
                 )
             }
-            Switch(
+            GlassToggle(
                 checked = server.enabled,
-                onCheckedChange = onToggle,
-                modifier = Modifier.size(width = 32.dp, height = 20.dp),
-                colors = SwitchDefaults.colors(
-                    checkedThumbColor = c.brand,
-                    checkedTrackColor = c.brandSoft,
-                    uncheckedThumbColor = c.faint,
-                    uncheckedTrackColor = c.surfaceAlt,
-                ),
+                onChange = onToggle,
+                accent = c.brand,
             )
             Spacer(Modifier.width(4.dp))
             Box(
@@ -1244,15 +1215,10 @@ private fun McpDetailDialog(
                         color = c.text,
                         modifier = Modifier.weight(1f),
                     )
-                    Switch(
+                    GlassToggle(
                         checked = server.enabled,
-                        onCheckedChange = onToggle,
-                        colors = SwitchDefaults.colors(
-                            checkedThumbColor = c.brand,
-                            checkedTrackColor = c.brandSoft,
-                            uncheckedThumbColor = c.faint,
-                            uncheckedTrackColor = c.surfaceAlt,
-                        ),
+                        onChange = onToggle,
+                        accent = c.brand,
                     )
                 }
                 Text(

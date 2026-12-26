@@ -444,10 +444,10 @@ object PackageImporter {
     const val MANIFEST_NAME = "dsh.package.json"
     private const val MAX_TEXT_BYTES = 4L * 1024 * 1024
 
-    /** 从任意文件导入：zip 按压缩包读，文本按 Markdown/JSON 推断。 */
+    /** 从任意文件导入：zip/tgz/tar.gz/tar 按压缩包读，文本按 Markdown/JSON/JS 推断。 */
     fun importFile(file: File, sourceName: String? = null): PackageImport {
         if (!file.isFile) return PackageImport.Failed("文件不存在：${file.absolutePath}")
-        if (isZip(file)) {
+        if (isZip(file) || PluginPackage.isGzip(file) || PluginPackage.isTar(file)) {
             return when (val read = PluginPackage.read(file)) {
                 is ArchiveRead.Ok -> importFiles(read.files)
                 is ArchiveRead.Failed -> PackageImport.Failed(read.error)

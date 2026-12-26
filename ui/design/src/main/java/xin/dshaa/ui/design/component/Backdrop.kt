@@ -37,8 +37,13 @@ import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.layout.positionInRoot
+import xin.dshaa.ui.design.glass.Aurora
+import xin.dshaa.ui.design.glass.AuroraMoods
+import xin.dshaa.ui.design.glass.GlassHost
+import xin.dshaa.ui.design.glass.LocalHasGlassStage
 import xin.dshaa.ui.design.theme.LiquidTokens
 import xin.dshaa.ui.design.theme.LocalLiquidTokens
+import xin.dshaa.ui.design.theme.LocalLiquidUi
 import kotlin.math.PI
 import kotlin.math.abs
 import kotlin.math.cos
@@ -63,6 +68,19 @@ fun LiquidBackdrop(
     withGrain: Boolean = true,
     content: @Composable BoxScope.() -> Unit,
 ) {
+    if (LocalLiquidUi.current) {
+        if (LocalHasGlassStage.current) {
+            // 已在 GlassStage 内时直接透出底层 Aurora 壁纸，不再重复铺设第二层背景。
+            Box(modifier = modifier.fillMaxSize(), content = content)
+        } else {
+            GlassHost(
+                modifier = modifier.fillMaxSize(),
+                paint = { Aurora(AuroraMoods.Chat) },
+                content = content,
+            )
+        }
+        return
+    }
     val tokens = LocalLiquidTokens.current
     val useAnimated = animated && !isEmulator()
     val drift = rememberDriftStates(useAnimated)
@@ -220,11 +238,7 @@ private data class SceneryBlob(
     val color: Color,
 )
 
-private fun sceneryBlobs(tokens: LiquidTokens): List<SceneryBlob> = listOf(
-    SceneryBlob(17f, 14f, 29f, 22f, 10f, 6f, tokens.blobA),
-    SceneryBlob(85f, 86f, 27f, 21f, 11f, 7f, tokens.blobB),
-    SceneryBlob(44f, 45f, 30f, 21f, 6f, 10f, tokens.blobC),
-)
+private fun sceneryBlobs(tokens: LiquidTokens): List<SceneryBlob> = emptyList()
 
 /** 画一团椭圆色斑：Compose 的 radialGradient 是正圆，用 scale 变换把它拉成椭圆。 */
 private fun DrawScope.drawSceneryBlob(

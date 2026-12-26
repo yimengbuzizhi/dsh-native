@@ -81,6 +81,14 @@ fun DshApp(vm: AppViewModel = viewModel()) {
                 ) {
                     xin.dshaa.nativeapp.pluginui.PluginPageActivity.open(context, record, routeId)
                 }
+
+                @Composable
+                override fun ClientPluginSlot(slotFilter: String) {
+                    xin.dshaa.nativeapp.pluginui.InAppClientSlotHost(
+                        records = vm.pluginsUi,
+                        slotName = slotFilter,
+                    )
+                }
             }
         }
         var recoveryPlugins by remember { mutableStateOf(false) }

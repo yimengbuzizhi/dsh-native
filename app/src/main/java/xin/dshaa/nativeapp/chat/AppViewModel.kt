@@ -492,8 +492,10 @@ class AppViewModel(app: Application) : AndroidViewModel(app), NativeShellHost {
             }
             runtimeCoreReady = true
             shellActive = resolveShellTarget(prefs.getString("dsh_shell", null))
-            // docs/187 §4：`dsh_shell = liquid` 表示「内置外观选液态玻璃」，不走插件壳解析。
-            liquidUiEnabled = prefs.getString("dsh_shell", null)?.trim() == LIQUID_SHELL_ID
+            // 默认启用 Artefact 液态玻璃；仅当用户显式选「纯净原生」(`native`) 或选中第三方壳时关闭。
+            val savedShell = prefs.getString("dsh_shell", null)?.trim().orEmpty()
+            liquidUiEnabled = shellActive == null && (savedShell.isEmpty() || savedShell == LIQUID_SHELL_ID) &&
+                !xin.dshaa.ui.design.glass.GlassSettings.cleanAppearance
             onPhase("skills", "准备技能目录…")
             val snapshot = withContext(Dispatchers.IO) { skills.snapshot() }
             skillsUi = snapshot.skills
@@ -720,6 +722,10 @@ class AppViewModel(app: Application) : AndroidViewModel(app), NativeShellHost {
         },
         // M67：Operit 包的 Tools.* 需要设备/无障碍/截图等 app 侧能力。
         hostBridge = xin.dshaa.nativeapp.data.AndroidPluginHostBridge(app),
+        // 若插件已常驻，优先复用常驻 runtime 执行工具/命令，保留闭包与内存状态并省去冷启动。
+        residentDispatch = { pluginId, method, payloadJson, timeoutMs ->
+            pluginResidentRuntime.dispatch(pluginId, method, payloadJson, timeoutMs)
+        },
     )
 
     /**
@@ -762,7 +768,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app), NativeShellHost {
         onAfterLoad = { pluginId, ok, error, ms ->
             recordExtensionDispatch(pluginId, "storage.afterLoad", ok, error, ms)
         },
-    )
+    ).also { xin.dshaa.nativeapp.pluginui.PluginWebServerRouter.bind(it) }
 
     /** 当前由插件注册进工具表的名字（刷新时先注销这一批，再按最新清单注册）。 */
     private val pluginToolNames = mutableSetOf<String>()
@@ -1013,7 +1019,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app), NativeShellHost {
      * 它和 [shellActive] 正交：液态玻璃是**内置外观**（`dsh_shell = liquid`），不是插件壳；
      * 选插件壳时这里恒为 false（插件壳自己不画玻璃）。冷启动从 prefs 恢复。
      */
-    override var liquidUiEnabled by mutableStateOf(false)
+    override var liquidUiEnabled by mutableStateOf(true)
         private set
 
     /**
@@ -3498,6 +3504,37 @@ class AppViewModel(app: Application) : AndroidViewModel(app), NativeShellHost {
     private fun liveById(id: String?): LiveChat? =
         id?.let { wanted -> lives.values.firstOrNull { it.state.sessionId == wanted } }
 
+    /**
+     * 回收多余的空闲后台会话运行时（最多保留最近 6 条空闲会话），避免长时间切会话后
+     * `lives` 无上限增长占用内存与文件句柄。正在跑、等待用户操作、带未发草稿/队列或
+     * 在返回栈中的会话一律保留，永不回收。
+     */
+    private fun evictIdleLives(maxIdle: Int = 6) {
+        val protected = HashSet<ChatSessionState>(chatBackStack)
+        current?.state?.let(protected::add)
+        val idle = lives.entries.filter { (state, live) ->
+            state !in protected &&
+                live !in activeTurns &&
+                live.job?.isCompleted != false &&
+                !state.streaming &&
+                !state.stopping &&
+                state.pendingApproval == null &&
+                state.pendingQuestions.isNullOrEmpty() &&
+                state.queuedPrompts.isEmpty() &&
+                state.draft.text.isBlank() &&
+                state.pendingImages.isEmpty() &&
+                state.pendingFiles.isEmpty() &&
+                !state.sessionId.isNullOrBlank()
+        }
+        val excess = idle.size - maxIdle
+        if (excess <= 0) return
+        idle.take(excess).forEach { (state, live) ->
+            lives.remove(state)
+            live.handle?.closeStream()
+            BigFish.forget(state)
+        }
+    }
+
     /** 当前会话的执行器（每会话一个实例，句柄绑死自己的会话文件）。 */
     private val engine: TurnEngine get() = current?.engine ?: error("没有打开的会话")
 
@@ -4569,6 +4606,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app), NativeShellHost {
                 live.stop.requested = true
                 live.job?.cancel()
             }
+            live.handle?.closeStream()
             markStopped(live)
             BigFish.forget(state)
         }
@@ -4810,6 +4848,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app), NativeShellHost {
         }
         lives[state] = live
         attach(live)
+        evictIdleLives()
         syncPlanUi()
         // 打开会话时补投停机期间错过的提醒（只投最近一次）
         tickSchedules()
@@ -4927,6 +4966,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app), NativeShellHost {
         val live = LiveChat(state)
         lives[state] = live
         attach(live)
+        evictIdleLives()
         syncPlanUi()
     }
 
@@ -6747,11 +6787,13 @@ class AppViewModel(app: Application) : AndroidViewModel(app), NativeShellHost {
         // docs/187 §4.2：`native` / `liquid` 都是内置壳，只切外观开关，不走插件壳解析。
         if (value == "native") {
             liquidUiEnabled = false
+            xin.dshaa.ui.design.glass.GlassSettings.updateCleanAppearance(getApplication(), true)
             setActiveShell(null, builtinShellValue = "native")
             return true
         }
         if (value == LIQUID_SHELL_ID) {
             liquidUiEnabled = true
+            xin.dshaa.ui.design.glass.GlassSettings.updateCleanAppearance(getApplication(), false)
             setActiveShell(null, builtinShellValue = LIQUID_SHELL_ID)
             return true
         }
@@ -8143,6 +8185,40 @@ class AppViewModel(app: Application) : AndroidViewModel(app), NativeShellHost {
         val args = runCatching {
             kotlinx.serialization.json.Json.parseToJsonElement(argsJson ?: "{}").jsonObject
         }.getOrDefault(JsonObject(emptyMap()))
+        // goal 动作是 suspend IO：不能在主线程 runBlocking 阻塞 Looper；交给 viewModelScope 异步执行。
+        if (name == "goal") {
+            val goalAction = args["action"]?.jsonPrimitive?.contentOrNull?.lowercase().orEmpty()
+            val objective = args["objective"]?.jsonPrimitive?.contentOrNull
+            val maxRounds = args["maxRounds"]?.jsonPrimitive?.intOrNull
+            if (android.os.Looper.myLooper() == android.os.Looper.getMainLooper()) {
+                viewModelScope.launch {
+                    when (goalAction) {
+                        "pause" -> pauseGoal()
+                        "resume" -> resumeGoal()
+                        "edit" -> editGoal(objective, maxRounds)
+                        "clear" -> clearGoal()
+                    }
+                }
+                return """{"ok":true}"""
+            }
+            val latch = java.util.concurrent.CountDownLatch(1)
+            val reply = java.util.concurrent.atomic.AtomicReference("""{"ok":false,"error":"goal 命令超时"}""")
+            viewModelScope.launch {
+                val error = runCatching {
+                    when (goalAction) {
+                        "pause" -> pauseGoal()
+                        "resume" -> resumeGoal()
+                        "edit" -> editGoal(objective, maxRounds)
+                        "clear" -> clearGoal()
+                        else -> "未知 goal 动作：$goalAction"
+                    }
+                }.getOrElse { it.message ?: "goal 命令失败" }
+                reply.set(if (error == null) """{"ok":true}""" else """{"ok":false,"error":"${escapeJson(error)}"}""")
+                latch.countDown()
+            }
+            latch.await(4_000, java.util.concurrent.TimeUnit.MILLISECONDS)
+            return reply.get()
+        }
         return onMainBlocking(4_000) {
             runCatching {
                 when (name) {
@@ -8262,22 +8338,8 @@ class AppViewModel(app: Application) : AndroidViewModel(app), NativeShellHost {
                         """{"ok":true,"answered":${answers.size}}"""
                     }
 
-                    // M85-B3：goal 面板的暂停/继续/编辑/清空（与 legacy GoalDialog 同一套 VM 入口）
-                    "goal" -> {
-                        val goalAction = args["action"]?.jsonPrimitive?.contentOrNull?.lowercase().orEmpty()
-                        val objective = args["objective"]?.jsonPrimitive?.contentOrNull
-                        val maxRounds = args["maxRounds"]?.jsonPrimitive?.intOrNull
-                        val error = runBlocking {
-                            when (goalAction) {
-                                "pause" -> pauseGoal()
-                                "resume" -> resumeGoal()
-                                "edit" -> editGoal(objective, maxRounds)
-                                "clear" -> clearGoal()
-                                else -> "未知 goal 动作：$goalAction"
-                            }
-                        }
-                        if (error == null) """{"ok":true}""" else """{"ok":false,"error":"${escapeJson(error)}"}"""
-                    }
+                    // M85-B3：goal 面板的暂停/继续/编辑/清空已在上游独立处理（避免在主线程 runBlocking）。
+                    "goal" -> """{"ok":true}"""
 
                     // M85-B3：会话提醒的查看（rows `chat.schedules`）与删除
                     "deleteSchedule" -> {
@@ -11473,6 +11535,8 @@ class AppViewModel(app: Application) : AndroidViewModel(app), NativeShellHost {
         // docs/185 P2：ViewModel 真销毁才收摊 Node 宿主（关开关只是 shutdown，不 close）。
         runCatching { nodePluginHost.close() }
         // 释放全部常驻 QuickJS 运行时与进程级全局单例引用，避免 ViewModel 永久泄漏与重建后指向已销毁实例。
+        lives.values.forEach { runCatching { it.handle?.closeStream() } }
+        xin.dshaa.nativeapp.pluginui.PluginWebServerRouter.unbind(pluginResidentRuntime)
         runCatching { pluginResidentRuntime.close() }
         xin.dshaa.core.session.SessionWriteHooks.gate = null
         xin.dshaa.nativeapp.data.SurfaceCommandRouter.handler = null

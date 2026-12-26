@@ -51,6 +51,13 @@ import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import kotlinx.coroutines.delay
+import xin.dshaa.ui.design.glass.Candy
+import xin.dshaa.ui.design.glass.Capsule
+import xin.dshaa.ui.design.glass.Feel
+import xin.dshaa.ui.design.glass.RoundedRectangle
+import xin.dshaa.ui.design.glass.clear
+import xin.dshaa.ui.design.glass.flatWash
+import xin.dshaa.ui.design.glass.pressable
 import xin.dshaa.ui.design.theme.DshTheme2
 
 /**
@@ -282,21 +289,20 @@ fun MarkdownText(
                         }
                     }
                     is MdBlock.Quote -> {
-                        val quoteBg = if (c.isDark) Color(0xFF152033).copy(alpha = 0.72f) else c.surfaceAlt.copy(alpha = 0.65f)
+                        val g = clear
                         Row(
                             Modifier
                                 .fillMaxWidth()
-                                .clip(RoundedCornerShape(10.dp))
-                                .background(quoteBg)
+                                .flatWash(RoundedRectangle(14.dp), tint = g.glass)
                                 .height(IntrinsicSize.Min),
                         ) {
                             Box(
                                 Modifier
                                     .width(3.5.dp)
                                     .fillMaxHeight()
-                                    .background(c.brand.copy(alpha = 0.72f)),
+                                    .background(c.brand.copy(alpha = 0.82f)),
                             )
-                            Box(Modifier.weight(1f).padding(horizontal = 12.dp, vertical = 9.dp)) {
+                            Box(Modifier.weight(1f).padding(horizontal = 12.dp, vertical = 10.dp)) {
                                 InlineText(
                                     block.text,
                                     bodyStyle.copy(fontSize = 14.5.sp, lineHeight = 22.5.sp),
@@ -324,17 +330,15 @@ fun MarkdownText(
 
 @Composable
 private fun TableBlock(header: List<String>, rows: List<List<String>>, c: xin.dshaa.ui.design.theme.DshColors) {
+    val g = clear
     val columns = maxOf(header.size, rows.maxOfOrNull { it.size } ?: 0).coerceAtLeast(1)
     val wide = columns > 3
-    val surfaceBg = if (c.isDark) Color(0xFF101725) else Color(0xFFF6F8FC)
-    val headerBg = if (c.isDark) Color(0xFF172236) else Color(0xFFECF1F8)
-    val zebraBg = if (c.isDark) Color(0xFF131C2D) else Color(0xFFF0F4FA)
+    val headerBg = if (c.isDark) Color.White.copy(alpha = 0.08f) else c.brand.copy(alpha = 0.08f)
+    val zebraBg = if (c.isDark) Color.White.copy(alpha = 0.03f) else Color.Black.copy(alpha = 0.025f)
     Box(
         Modifier
             .fillMaxWidth()
-            .clip(RoundedCornerShape(12.dp))
-            .border(1.dp, c.line2, RoundedCornerShape(12.dp))
-            .background(surfaceBg)
+            .flatWash(RoundedRectangle(16.dp), tint = g.glass)
             .then(if (wide) Modifier.horizontalScroll(rememberScrollState()) else Modifier),
     ) {
         Column(if (wide) Modifier else Modifier.fillMaxWidth()) {
@@ -395,19 +399,20 @@ private fun CodeBlock(lang: String, code: String) {
             copied = false
         }
     }
-    val containerBg = if (c.isDark) Color(0xFF0C121E) else Color(0xFF1B202A)
-    val headerBg = if (c.isDark) Color(0xFF131C2D) else Color(0xFF232A36)
+    val containerBg = if (c.isDark) Color(0xFF0A101C).copy(alpha = 0.88f) else Color(0xFF181E29).copy(alpha = 0.94f)
+    val headerBg = if (c.isDark) Color.White.copy(alpha = 0.06f) else Color.White.copy(alpha = 0.07f)
     Column(
         Modifier
             .fillMaxWidth()
-            .clip(RoundedCornerShape(12.dp))
-            .background(containerBg),
+            .clip(RoundedRectangle(16.dp))
+            .background(containerBg)
+            .border(1.dp, Color.White.copy(alpha = if (c.isDark) 0.12f else 0.10f), RoundedRectangle(16.dp)),
     ) {
         Row(
             Modifier
                 .fillMaxWidth()
                 .background(headerBg)
-                .padding(start = 12.dp, end = 6.dp, top = 5.dp, bottom = 5.dp),
+                .padding(start = 14.dp, end = 8.dp, top = 6.dp, bottom = 6.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
             Text(
@@ -419,25 +424,30 @@ private fun CodeBlock(lang: String, code: String) {
             )
             Row(
                 Modifier
-                    .clip(RoundedCornerShape(8.dp))
-                    .clickable(role = Role.Button) {
-                        clipboard.setText(AnnotatedString(code))
-                        copied = true
-                    }
-                    .padding(horizontal = 8.dp, vertical = 4.dp),
+                    .clip(Capsule)
+                    .background(if (copied) Candy.Mint.copy(alpha = 0.18f) else Color.White.copy(alpha = 0.08f))
+                    .pressable(
+                        onClick = {
+                            clipboard.setText(AnnotatedString(code))
+                            copied = true
+                        },
+                        pressedScale = 0.92f,
+                        feel = Feel.Tap,
+                    )
+                    .padding(horizontal = 10.dp, vertical = 4.dp),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(4.dp),
             ) {
                 Icon(
                     if (copied) Icons.Rounded.Check else Icons.Rounded.ContentCopy,
                     contentDescription = if (copied) "已复制" else "复制代码",
-                    tint = if (copied) Color(0xFF6EE7B7) else Color(0xFF9AB0CE),
+                    tint = if (copied) Candy.Mint else Color(0xFFB8C7DC),
                     modifier = Modifier.size(13.dp),
                 )
                 Text(
                     if (copied) "已复制" else "复制",
                     style = MaterialTheme.typography.labelSmall,
-                    color = if (copied) Color(0xFF6EE7B7) else Color(0xFFB8C7DC),
+                    color = if (copied) Candy.Mint else Color(0xFFD0DCF0),
                 )
             }
         }

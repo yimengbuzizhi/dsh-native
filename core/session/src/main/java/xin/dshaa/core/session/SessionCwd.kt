@@ -111,6 +111,7 @@ object SessionCwd {
         }
         val newFrame = ZstdFrames.compressFrame(newHeader.toString() + "\n")
         val tmp = File(file.parentFile, ".${file.name}.cwd-remap")
+        SessionStreams.closeUnder(file)
         try {
             FileOutputStream(tmp).use { out ->
                 out.write(newFrame)

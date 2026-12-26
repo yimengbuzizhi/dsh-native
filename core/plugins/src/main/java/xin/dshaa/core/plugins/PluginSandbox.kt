@@ -106,6 +106,14 @@ class PluginSandbox(
                 // P1：原语层（AI 工具面/插件桥面/原生面共用同一个 PrimitiveHost）
                 "primitive.invoke" -> primitiveInvoke(args)
                 "primitive.list" -> primitiveList()
+                // 原生密码学与 zlib 压缩原语（供 node:crypto / node:zlib 使用，不碰文件系统和网络）
+                "crypto.hash" -> cryptoHash(args)
+                "crypto.hmac" -> cryptoHmac(args)
+                "crypto.randomBytes" -> cryptoRandomBytes(args)
+                "zlib.gzip" -> zlibOp(args, "gzip")
+                "zlib.gunzip" -> zlibOp(args, "gunzip")
+                "zlib.deflate" -> zlibOp(args, "deflate")
+                "zlib.inflate" -> zlibOp(args, "inflate")
                 "shell.exec" -> shellExec(args)
                 "timer.wait" -> timerWait(args)
                 else -> fail("未知的宿主能力：$method", "UNKNOWN_METHOD")
@@ -1040,6 +1048,84 @@ class PluginSandbox(
         }
     }
 
+    // ---- 密码学与 zlib 原语（纯计算，供 node:crypto / node:zlib 真实实现调用） ----
+
+    private fun cryptoHash(args: JsonObject): Reply {
+        val rawAlg = (args.text("algorithm") ?: "sha256").trim().lowercase()
+        val jcaAlg = when (rawAlg) {
+            "md5" -> "MD5"
+            "sha1", "sha-1" -> "SHA-1"
+            "sha256", "sha-256" -> "SHA-256"
+            "sha384", "sha-384" -> "SHA-384"
+            "sha512", "sha-512" -> "SHA-512"
+            else -> throw IllegalArgumentException("不支持的哈希算法：$rawAlg")
+        }
+        val b64 = args.text("base64").orEmpty()
+        val input = if (b64.isEmpty()) ByteArray(0) else java.util.Base64.getDecoder().decode(b64)
+        val digest = java.security.MessageDigest.getInstance(jcaAlg).digest(input)
+        return ok {
+            put("hex", digest.joinToString("") { "%02x".format(it) })
+            put("base64", java.util.Base64.getEncoder().encodeToString(digest))
+        }
+    }
+
+    private fun cryptoHmac(args: JsonObject): Reply {
+        val rawAlg = (args.text("algorithm") ?: "sha256").trim().lowercase()
+        val jcaAlg = when (rawAlg) {
+            "md5" -> "HmacMD5"
+            "sha1", "sha-1" -> "HmacSHA1"
+            "sha256", "sha-256" -> "HmacSHA256"
+            "sha384", "sha-384" -> "HmacSHA384"
+            "sha512", "sha-512" -> "HmacSHA512"
+            else -> throw IllegalArgumentException("不支持的 HMAC 算法：$rawAlg")
+        }
+        val keyB64 = args.text("keyBase64").orEmpty()
+        val dataB64 = args.text("base64").orEmpty()
+        val keyBytes = if (keyB64.isEmpty()) ByteArray(1) else java.util.Base64.getDecoder().decode(keyB64)
+        val dataBytes = if (dataB64.isEmpty()) ByteArray(0) else java.util.Base64.getDecoder().decode(dataB64)
+        val mac = javax.crypto.Mac.getInstance(jcaAlg)
+        mac.init(javax.crypto.spec.SecretKeySpec(keyBytes, jcaAlg))
+        val digest = mac.doFinal(dataBytes)
+        return ok {
+            put("hex", digest.joinToString("") { "%02x".format(it) })
+            put("base64", java.util.Base64.getEncoder().encodeToString(digest))
+        }
+    }
+
+    private fun cryptoRandomBytes(args: JsonObject): Reply {
+        val size = (args.long("size") ?: 16L).toInt().coerceIn(0, 65_536)
+        val bytes = ByteArray(size)
+        secureRandom.nextBytes(bytes)
+        return ok {
+            put("base64", java.util.Base64.getEncoder().encodeToString(bytes))
+        }
+    }
+
+    private fun zlibOp(args: JsonObject, op: String): Reply {
+        val b64 = args.text("base64").orEmpty()
+        val input = if (b64.isEmpty()) ByteArray(0) else java.util.Base64.getDecoder().decode(b64)
+        if (input.size > MAX_BINARY_BYTES) throw IOException("zlib 输入过大")
+        val outBytes: ByteArray = when (op) {
+            "gzip" -> ByteArrayOutputStream().also { baos ->
+                java.util.zip.GZIPOutputStream(baos).use { it.write(input) }
+            }.toByteArray()
+            "gunzip" -> java.util.zip.GZIPInputStream(input.inputStream()).use {
+                readCapped(it, MAX_BINARY_BYTES.toInt())
+            }
+            "deflate" -> ByteArrayOutputStream().also { baos ->
+                java.util.zip.DeflaterOutputStream(baos).use { it.write(input) }
+            }.toByteArray()
+            "inflate" -> java.util.zip.InflaterInputStream(input.inputStream()).use {
+                readCapped(it, MAX_BINARY_BYTES.toInt())
+            }
+            else -> throw IllegalArgumentException("未知 zlib 操作：$op")
+        }
+        return ok {
+            put("base64", java.util.Base64.getEncoder().encodeToString(outBytes))
+            put("size", outBytes.size)
+        }
+    }
+
     // ---- 计时器 ----
     /**
      * 全局 setTimeout/setInterval 的宿主实现（M63）。异步调用在宿主线程池里跑，
@@ -1216,6 +1302,7 @@ class PluginSandbox(
         const val CONNECT_TIMEOUT_MS = 10_000
         const val READ_TIMEOUT_MS = 20_000
         const val MAX_REDIRECTS = 3
+        val secureRandom = java.security.SecureRandom()
         val METHODS = setOf("GET", "POST", "PUT", "PATCH", "DELETE", "HEAD")
         val FORBIDDEN_HEADERS = setOf(
             "host", "content-length", "connection", "transfer-encoding", "upgrade", "keep-alive",

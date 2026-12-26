@@ -28,6 +28,9 @@ interface RequestMiddleware {
     /** 诊断用的稳定 id（通常 `<pluginId>/request`）。 */
     val id: String
 
+    /** 是否真的注册了流式增量改写；false 时引擎在流式热路径跳过 IO 线程切换。 */
+    val hasStreamTransform: Boolean get() = true
+
     /** system-prompt/assemble：返回改写后的整段 system；null = 不改。 */
     suspend fun assembleSystemPrompt(prompt: String, context: RequestContext): String? = null
 
@@ -75,6 +78,9 @@ class RequestMiddlewareChain(
     val size: Int get() = middlewares.size
 
     val isEmpty: Boolean get() = middlewares.isEmpty()
+
+    /** 链里是否存在至少一个启用了 `llm/stream` 的中间件（流式热路径零开销快速判断）。 */
+    val hasStreamTransform: Boolean = middlewares.any { it.hasStreamTransform }
 
     val ids: List<String> get() = middlewares.map { it.id }
 

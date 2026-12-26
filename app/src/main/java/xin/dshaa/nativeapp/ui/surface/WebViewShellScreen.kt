@@ -24,6 +24,7 @@ import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
@@ -66,7 +67,7 @@ fun WebViewShellScreen(vm: AppViewModel, target: PluginShellHost.Target) {
         host.webContentReady = false
         onDispose { bridge.detach() }
     }
-    val signature = shellSignature(vm)
+    val signature by remember(vm) { derivedStateOf { shellSignature(vm) } }
     ShellAttachmentPickers(vm)
 
     LaunchedEffect(target) {
@@ -317,9 +318,12 @@ private const val WEB_SHELL_DOC = """
       window.__dshState = state;
       window.__dshHtmlRevision = revision;
       var root = document.getElementById('dsh-root');
+      var nearBottom = (window.innerHeight + window.scrollY) >= (document.documentElement.scrollHeight - 96);
+      var firstRender = !window.__dshHasRendered;
+      window.__dshHasRendered = true;
       if (root && root.innerHTML !== html) { root.innerHTML = html; }
       window.dispatchEvent(new CustomEvent('dsh:state', { detail: state }));
-      window.scrollTo(0, document.body.scrollHeight);
+      if (firstRender || nearBottom) { window.scrollTo(0, document.body.scrollHeight); }
       requestAnimationFrame(function () {
         requestAnimationFrame(function () {
           if (window.__dshHtmlRevision === revision) {
@@ -349,15 +353,6 @@ private const val WEB_SHELL_DOC = """
     },
     state: function () { return window.__dshState; }
   };
-  (function () {
-    var last = -1;
-    function tick() {
-      var h = document.body ? document.body.scrollHeight : 0;
-      if (h !== last) { last = h; window.scrollTo(0, h); }
-      requestAnimationFrame(tick);
-    }
-    requestAnimationFrame(tick);
-  })();
 </script>
 </body>
 </html>

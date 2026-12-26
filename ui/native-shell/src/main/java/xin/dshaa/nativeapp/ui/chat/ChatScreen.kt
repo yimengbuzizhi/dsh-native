@@ -206,6 +206,29 @@ import xin.dshaa.ui.design.component.liquidClickable
 import xin.dshaa.ui.design.component.liquidEnter
 import xin.dshaa.ui.design.component.inkReveal
 import xin.dshaa.ui.design.component.liquidGlass
+import xin.dshaa.ui.design.glass.Candy
+import xin.dshaa.ui.design.glass.Capsule
+import xin.dshaa.ui.design.glass.ClearType
+import xin.dshaa.ui.design.glass.Feel
+import xin.dshaa.ui.design.glass.GlassCard
+import xin.dshaa.ui.design.glass.GlassChip
+import xin.dshaa.ui.design.glass.GlassCircle
+import xin.dshaa.ui.design.glass.GlassDialog
+import xin.dshaa.ui.design.glass.GlassIcon
+import xin.dshaa.ui.design.glass.GlassMenuItem
+import xin.dshaa.ui.design.glass.GlassPill
+import xin.dshaa.ui.design.glass.GlassRow
+import xin.dshaa.ui.design.glass.GlassSheet
+import xin.dshaa.ui.design.glass.HeaderButtonSize
+import xin.dshaa.ui.design.glass.MorphButton
+import xin.dshaa.ui.design.glass.RoundedRectangle
+import xin.dshaa.ui.design.glass.WashPanel
+import xin.dshaa.ui.design.glass.clear
+import xin.dshaa.ui.design.glass.flatWash
+import xin.dshaa.ui.design.glass.glassBar
+import xin.dshaa.ui.design.glass.pressable
+import xin.dshaa.ui.design.glass.typingLayer
+import com.kyant.backdrop.throttleBackdrops
 import xin.dshaa.ui.design.theme.wash
 
 /** 时间上下文折叠行的时钟：从注入正文的 ISO 时间戳里取 `HH:mm:ss`（M42）。 */
@@ -659,71 +682,97 @@ fun ChatScreen(
             .background(Color.Transparent)
             .imePadding(),
     ) {
-        // 顶栏：返回 + 标题/模型 + 搜索 + 更多；搜索态换成输入框 + 命中计数 + 上/下
+        // 顶栏：Artefact 浮空液态玻璃 chrome（菜单玻璃圆钮 + 浮空标题胶囊 + 插件工具槽位 + 新对话 + 液态融胀更多菜单）
         Row(
             Modifier
                 .fillMaxWidth()
-                .dshTopBarSurface()
-                .padding(horizontal = 8.dp, vertical = 6.dp),
+                .statusBarsPadding()
+                .padding(horizontal = 12.dp, vertical = 8.dp),
             verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
         ) {
             if (searching) {
-                Box(
-                    Modifier.size(48.dp).clip(CircleShape).clickable(role = androidx.compose.ui.semantics.Role.Button) { searching = false },
-                    contentAlignment = Alignment.Center,
+                GlassCircle(
+                    onClick = { searching = false },
+                    size = HeaderButtonSize,
+                    label = "关闭搜索",
                 ) {
-                    Icon(Icons.Rounded.Close, "关闭搜索", tint = c.text, modifier = Modifier.size(21.dp))
+                    GlassIcon(Icons.Rounded.Close, null, Modifier.size(19.dp))
                 }
-                BasicTextField(
-                    value = query,
-                    onValueChange = { query = it; matchIndex = 0 },
-                    modifier = Modifier.weight(1f).focusRequester(focusRequester).padding(horizontal = 4.dp, vertical = 8.dp),
-                    textStyle = TextStyle(color = c.text, fontSize = MaterialTheme.typography.bodyLarge.fontSize),
-                    singleLine = true,
-                    decorationBox = { inner ->
-                        if (query.isEmpty()) {
-                            Text("搜索本会话", style = MaterialTheme.typography.bodyLarge, color = c.faint)
-                        }
-                        inner()
-                    },
-                )
-                if (query.isNotBlank()) {
-                    Text(
-                        if (matches.isEmpty()) "0/0" else "${safeMatchIndex + 1}/${matches.size}",
-                        style = MaterialTheme.typography.labelSmall,
-                        color = if (matches.isEmpty()) c.faint else c.brand,
+                Row(
+                    Modifier
+                        .weight(1f)
+                        .heightIn(min = HeaderButtonSize)
+                        .glassBar(Capsule)
+                        .padding(horizontal = 14.dp, vertical = 6.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    BasicTextField(
+                        value = query,
+                        onValueChange = { query = it; matchIndex = 0 },
+                        modifier = Modifier
+                            .weight(1f)
+                            .typingLayer()
+                            .focusRequester(focusRequester),
+                        textStyle = TextStyle(color = c.text, fontSize = 15.sp),
+                        cursorBrush = androidx.compose.ui.graphics.SolidColor(c.brand),
+                        singleLine = true,
+                        decorationBox = { inner ->
+                            if (query.isEmpty()) {
+                                Text("搜索本会话…", style = MaterialTheme.typography.bodyMedium, color = c.faint)
+                            }
+                            inner()
+                        },
                     )
+                    if (query.isNotBlank()) {
+                        Spacer(Modifier.width(6.dp))
+                        Text(
+                            if (matches.isEmpty()) "0/0" else "${safeMatchIndex + 1}/${matches.size}",
+                            style = MaterialTheme.typography.labelSmall,
+                            fontWeight = FontWeight.SemiBold,
+                            color = if (matches.isEmpty()) c.faint else c.brand,
+                        )
+                    }
                 }
-                Box(
-                    Modifier.size(44.dp).clip(CircleShape).clickable(role = androidx.compose.ui.semantics.Role.Button) {
+                GlassCircle(
+                    onClick = {
                         if (matches.isNotEmpty()) matchIndex = (safeMatchIndex - 1 + matches.size) % matches.size
                     },
-                    contentAlignment = Alignment.Center,
+                    size = HeaderButtonSize,
+                    label = "上一处",
                 ) {
-                    Icon(Icons.Rounded.KeyboardArrowUp, "上一处", tint = if (matches.isEmpty()) c.faint else c.sub, modifier = Modifier.size(20.dp))
+                    GlassIcon(Icons.Rounded.KeyboardArrowUp, null, Modifier.size(20.dp))
                 }
-                Box(
-                    Modifier.size(44.dp).clip(CircleShape).clickable(role = androidx.compose.ui.semantics.Role.Button) {
+                GlassCircle(
+                    onClick = {
                         if (matches.isNotEmpty()) matchIndex = (safeMatchIndex + 1) % matches.size
                     },
-                    contentAlignment = Alignment.Center,
+                    size = HeaderButtonSize,
+                    label = "下一处",
                 ) {
-                    Icon(Icons.Rounded.KeyboardArrowDown, "下一处", tint = if (matches.isEmpty()) c.faint else c.sub, modifier = Modifier.size(20.dp))
+                    GlassIcon(Icons.Rounded.KeyboardArrowDown, null, Modifier.size(20.dp))
                 }
             } else {
                 if (menuVisible) {
-                    Box(
-                        Modifier.size(48.dp).clip(CircleShape).clickable(role = androidx.compose.ui.semantics.Role.Button) { onOpenDrawer() },
-                        contentAlignment = Alignment.Center,
+                    GlassCircle(
+                        onClick = onOpenDrawer,
+                        size = HeaderButtonSize,
+                        label = "打开侧边栏",
                     ) {
-                        Icon(Icons.Rounded.Menu, "打开侧边栏", tint = c.text, modifier = Modifier.size(23.dp))
+                        GlassIcon(Icons.Rounded.Menu, null, Modifier.size(20.dp))
                     }
                 }
-                Column(Modifier.weight(1f).padding(horizontal = 4.dp)) {
+                Column(
+                    Modifier
+                        .weight(1f)
+                        .heightIn(min = HeaderButtonSize)
+                        .glassBar(Capsule)
+                        .padding(horizontal = 16.dp, vertical = 5.dp),
+                    verticalArrangement = Arrangement.Center,
+                ) {
                     Text(
                         state.title,
-                        style = MaterialTheme.typography.titleMedium,
-                        fontWeight = FontWeight.SemiBold,
+                        style = ClearType.BodyStrong,
                         color = c.text,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
@@ -737,25 +786,39 @@ fun ChatScreen(
                         overflow = TextOverflow.Ellipsis,
                     )
                 }
-                if (capabilities.workspace && pageEnabled(BuiltinPageIds.Workspace)) {
-                    Box(
-                        Modifier.size(46.dp).clip(CircleShape).clickable(role = androidx.compose.ui.semantics.Role.Button) { onOpenWorkspace() },
-                        contentAlignment = Alignment.Center,
-                    ) {
-                        Icon(Icons.Rounded.Folder, "工作区", tint = c.sub, modifier = Modifier.size(21.dp))
+                // DeepSeek Harness 客户端插件槽位：conversation.session.header.utilities
+                SlotDock("chat.header.utilities", horizontalPadding = 0, verticalPadding = 0, fillWidth = false)
+                GlassCircle(
+                    onClick = onNewChat,
+                    size = HeaderButtonSize,
+                    label = "新对话",
+                ) {
+                    GlassIcon(Icons.Rounded.AddComment, null, Modifier.size(19.dp))
+                }
+                val headerMenuItems = remember(capabilities.workspace, capabilities.agentFeatures, pageEnabled(BuiltinPageIds.Workspace)) {
+                    buildList {
+                        add(GlassMenuItem("搜索本会话", Icons.Rounded.Search) { searching = true })
+                        if (capabilities.workspace && pageEnabled(BuiltinPageIds.Workspace)) {
+                            add(GlassMenuItem("打开工作区", Icons.Rounded.Folder) { onOpenWorkspace() })
+                        }
+                        if (capabilities.agentFeatures) {
+                            add(
+                                GlassMenuItem("会话提醒", Icons.Rounded.Schedule) {
+                                    scheduleTasks = schedules()
+                                    schedulesOpen = true
+                                },
+                            )
+                        }
+                        add(GlassMenuItem("导出 Markdown", Icons.Rounded.Share) { exportSession() })
                     }
                 }
-                Box(
-                    Modifier.size(46.dp).clip(CircleShape).clickable(role = androidx.compose.ui.semantics.Role.Button) { onNewChat() },
-                    contentAlignment = Alignment.Center,
+                MorphButton(
+                    items = headerMenuItems,
+                    label = "会话操作",
+                    size = HeaderButtonSize,
+                    menuWidth = 216.dp,
                 ) {
-                    Icon(Icons.Rounded.AddComment, "新对话", tint = c.sub, modifier = Modifier.size(21.dp))
-                }
-                Box(
-                    Modifier.size(46.dp).clip(CircleShape).clickable(role = androidx.compose.ui.semantics.Role.Button) { searching = true },
-                    contentAlignment = Alignment.Center,
-                ) {
-                    Icon(Icons.Rounded.Search, "搜索会话", tint = c.sub, modifier = Modifier.size(21.dp))
+                    GlassIcon(Icons.Rounded.MoreVert, null, Modifier.size(19.dp))
                 }
             }
         }
@@ -836,37 +899,31 @@ fun ChatScreen(
             MessageInfoDialog(target) { infoTarget = null }
         }
 
-        // 导出结果（M22）：成功给出路径 + 「打开」；失败在点击时已 Toast，这里不重复弹窗
+        // 导出结果（M22）：Artefact GlassDialog
         exported?.takeIf { it.ok }?.let { result ->
-            AlertDialog(
-                onDismissRequest = { exported = null },
-                containerColor = c.panel,
-                title = { Text("已导出 Markdown", style = MaterialTheme.typography.titleMedium, color = c.text) },
-                text = {
-                    Column {
-                        Text(result.displayPath, style = MaterialTheme.typography.bodyMedium, color = c.text)
-                        Spacer(Modifier.height(6.dp))
-                        Text(
-                            "只含聊天里看得见的内容；思考与工具结果折叠在 <details> 里。",
-                            style = MaterialTheme.typography.labelSmall,
-                            color = c.faint,
-                        )
-                    }
-                },
-                confirmButton = {
-                    TextButton(onClick = { exported = null }) { Text("好", color = c.brand) }
-                },
-                dismissButton = result.uri?.let { uri ->
+            GlassDialog(
+                onDismiss = { exported = null },
+                title = "已导出 Markdown",
+                icon = Icons.Rounded.Share,
+                accent = Candy.Mint,
+                confirm = "好",
+                onConfirm = { exported = null },
+                dismiss = if (result.uri != null) "打开" else null,
+                onDismissButton = result.uri?.let { uri ->
                     {
-                        TextButton(
-                            onClick = {
-                                exported = null
-                                openExportedMarkdown(context, uri)
-                            },
-                        ) { Text("打开", color = c.sub) }
+                        exported = null
+                        openExportedMarkdown(context, uri)
                     }
                 },
-            )
+            ) {
+                Text(result.displayPath, style = MaterialTheme.typography.bodyMedium, color = c.text)
+                Spacer(Modifier.height(6.dp))
+                Text(
+                    "只含聊天里看得见的内容；思考与工具结果折叠在 <details> 里。",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = c.faint,
+                )
+            }
         }
 
         // 其它会话在等审批/回答（M78 并行）：审批卡只画在当前会话上，后台会话弹出来时
@@ -908,6 +965,7 @@ fun ChatScreen(
                     state = listState,
                     modifier = Modifier
                         .fillMaxSize()
+                        .throttleBackdrops { listState.isScrollInProgress }
                         .padding(horizontal = if (liquid) 14.dp else 18.dp)
                         .nestedScroll(followConnection),
                     // 顶栏与输入条已经在 Column 上下占位，不需要再套额外大留白和离屏 Offscreen 遮罩
@@ -972,33 +1030,27 @@ fun ChatScreen(
                         }
                     }
                     if (liquid) {
-                        // 右下角紧凑胶囊，避免居中遮挡用户正在阅读的正文行。
-                        Box(
-                            Modifier
+                        GlassPill(
+                            onClick = scrollToBottom,
+                            modifier = Modifier
                                 .align(Alignment.BottomEnd)
-                                .padding(end = 14.dp, bottom = 12.dp)
-                                .heightIn(min = 38.dp)
-                                .clip(RoundedCornerShape(LiquidRadius.pill))
-                                .liquidGlass(shape = RoundedCornerShape(LiquidRadius.pill), level = LiquidLevel.Panel)
-                                .clickable(role = androidx.compose.ui.semantics.Role.Button, onClick = scrollToBottom)
-                                .padding(horizontal = 14.dp),
-                            contentAlignment = Alignment.Center,
+                                .padding(end = 14.dp, bottom = 12.dp),
+                            height = 38.dp,
+                            horizontalPadding = 14.dp,
+                            label = "回到底部",
                         ) {
-                            Row(verticalAlignment = Alignment.CenterVertically) {
-                                Icon(
-                                    Icons.Rounded.ExpandMore,
-                                    "回到底部",
-                                    tint = c.brand,
-                                    modifier = Modifier.size(18.dp),
-                                )
-                                Spacer(Modifier.width(4.dp))
-                                Text(
-                                    "回到底部",
-                                    style = MaterialTheme.typography.labelMedium,
-                                    fontSize = 12.sp,
-                                    color = c.sub,
-                                )
-                            }
+                            Icon(
+                                Icons.Rounded.ExpandMore,
+                                null,
+                                tint = c.brand,
+                                modifier = Modifier.size(18.dp),
+                            )
+                            Text(
+                                "回到底部",
+                                style = ClearType.Label,
+                                fontWeight = FontWeight.SemiBold,
+                                color = c.text,
+                            )
                         }
                     } else {
                         Box(
@@ -2487,76 +2539,46 @@ private fun MessageMenuDialog(
     onInfo: () -> Unit,
     onDismiss: () -> Unit,
 ) {
-    val c = DshTheme2.colors
-    Dialog(onDismissRequest = onDismiss) {
-        Surface(
-            shape = RoundedCornerShape(14.dp),
-            color = c.panel,
-            border = BorderStroke(1.dp, c.line),
-            modifier = Modifier.width(228.dp),
-        ) {
-            Column(Modifier.padding(vertical = 6.dp)) {
-                MenuRow("复制", Icons.AutoMirrored.Rounded.List, onClick = onCopy)
-                MenuRow("朗读", Icons.Rounded.PlayArrow, onClick = onSpeak)
-                if (canAct) {
-                    MenuRow("引用", Icons.Rounded.Send, onClick = onQuote)
-                    if (isUser && canResend) {
-                        MenuRow("重发", Icons.Rounded.Refresh, onClick = onResend)
-                    }
-                    if (!isUser && canMutate) {
-                        MenuRow("重新生成", Icons.Rounded.Refresh, onClick = onRegenerate)
-                        MenuRow("创建分支", Icons.Rounded.Share, onClick = onBranch)
-                    }
-                }
-                MenuRow("信息", Icons.Rounded.Info, onClick = onInfo)
-                // M87-D：插件消息操作项（`chat.message.actions`）；空注册表时菜单保持原样。
-                SlotDock("chat.message.actions", horizontalPadding = 0, verticalPadding = 0)
+    GlassSheet(onDismiss = onDismiss, title = "消息操作") {
+        GlassRow("复制", onCopy, icon = Icons.Rounded.ContentCopy, accent = Candy.Sky)
+        GlassRow("朗读", onSpeak, icon = Icons.Rounded.PlayArrow, accent = Candy.Mint)
+        if (canAct) {
+            GlassRow("引用", onQuote, icon = Icons.Rounded.Send, accent = Candy.Grape)
+            if (isUser && canResend) {
+                GlassRow("重发", onResend, icon = Icons.Rounded.Refresh, accent = Candy.Tangerine)
+            }
+            if (!isUser && canMutate) {
+                GlassRow("重新生成", onRegenerate, icon = Icons.Rounded.Refresh, accent = Candy.Tangerine)
+                GlassRow("创建分支", onBranch, icon = Icons.Rounded.Share, accent = Candy.Sky)
             }
         }
+        GlassRow("消息信息", onInfo, icon = Icons.Rounded.Info, accent = Candy.Lemon)
+        // M87-D：插件消息操作项（`chat.message.actions`）；空注册表时菜单保持原样。
+        SlotDock("chat.message.actions", horizontalPadding = 12, verticalPadding = 4)
     }
 }
 
-/** Operit 菜单行：36dp 高、13sp、16dp 图标。 */
-@Composable
-private fun MenuRow(title: String, icon: androidx.compose.ui.graphics.vector.ImageVector, onClick: () -> Unit) {
-    val c = DshTheme2.colors
-    Row(
-        Modifier
-            .fillMaxWidth()
-            .height(36.dp)
-            .clickable(onClick = onClick)
-            .padding(horizontal = 14.dp),
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        Icon(icon, null, tint = c.sub, modifier = Modifier.size(16.dp))
-        Spacer(Modifier.width(10.dp))
-        Text(title, style = MaterialTheme.typography.bodyMedium, fontSize = 13.sp, color = c.text)
-    }
-}
-
-/** 消息信息弹窗（Operit `MessageInfoDialog` 的字段子集：角色 / 时间 / 模型 / 块数 / 来源）。 */
+/** 消息信息弹窗（Artefact GlassDialog）。 */
 @Composable
 private fun MessageInfoDialog(message: ChatMessage, onDismiss: () -> Unit) {
-    val c = DshTheme2.colors
     val blocks = message.content
-    AlertDialog(
-        onDismissRequest = onDismiss,
-        containerColor = c.panel,
-        title = { Text("消息信息", style = MaterialTheme.typography.titleMedium, color = c.text) },
-        text = {
-            Column {
-                InfoLine("角色", if (message.role == MessageRole.USER) "user" else "assistant")
-                InfoLine("时间", formatMessageTime(message.createdAt))
-                message.usage?.let { usage ->
-                    InfoLine("Token", "输入 ${usage.promptTokens} / 输出 ${usage.completionTokens} / 缓存 ${usage.cachedTokens}")
-                }
-                InfoLine("内容块", blocks.joinToString(" / ") { it.type.name.lowercase() })
-                InfoLine("来源", message.sourceKind ?: "user")
-                InfoLine("消息 id", message.id.take(8))
-            }
-        },
-        confirmButton = { TextButton(onClick = onDismiss) { Text("好", color = c.brand) } },
-    )
+    GlassDialog(
+        onDismiss = onDismiss,
+        title = "消息信息",
+        icon = Icons.Rounded.Info,
+        accent = Candy.Sky,
+        confirm = "好",
+        onConfirm = onDismiss,
+    ) {
+        InfoLine("角色", if (message.role == MessageRole.USER) "user" else "assistant")
+        InfoLine("时间", formatMessageTime(message.createdAt))
+        message.usage?.let { usage ->
+            InfoLine("Token", "输入 ${usage.promptTokens} / 输出 ${usage.completionTokens} / 缓存 ${usage.cachedTokens}")
+        }
+        InfoLine("内容块", blocks.joinToString(" / ") { it.type.name.lowercase() })
+        InfoLine("来源", message.sourceKind ?: "user")
+        InfoLine("消息 id", message.id.take(8))
+    }
 }
 
 @Composable
@@ -4417,7 +4439,6 @@ private fun EmptyChat(
             letterSpacing = 0.8.sp,
         )
         Spacer(Modifier.height(18.dp))
-        // 快捷提问胶囊（设计稿 .qpill）：38dp 高、pill-fill 底色、不上滤镜、按下缩到 .96
         val quick = listOf(
             "这个工作区里有什么" to Icons.Rounded.FolderOpen,
             "能装哪些插件" to Icons.Rounded.Extension,
@@ -4429,17 +4450,12 @@ private fun EmptyChat(
             maxItemsInEachRow = 2,
             modifier = Modifier.widthIn(max = 400.dp),
         ) {
-            // 第 0 颗（设计稿 #orbShapeToggle）：切换球 / 水囊，图标跟着目标形状走
-            Row(
-                modifier = Modifier
-                    .liquidEnter(index = 0)
-                    .height(38.dp)
-                    .clip(RoundedCornerShape(LiquidRadius.pill))
-                    .background(liquid.pillFill)
-                    .liquidClickable(scale = 0.96f, onClick = toggleShape)
-                    .padding(horizontal = 14.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(7.dp),
+            GlassChip(
+                onClick = toggleShape,
+                modifier = Modifier.liquidEnter(index = 0),
+                height = 38.dp,
+                contentPadding = PaddingValues(horizontal = 14.dp),
+                horizontalArrangement = Arrangement.spacedBy(7.dp, Alignment.CenterHorizontally),
             ) {
                 OrbShapeIcon(
                     capsule = capsule,
@@ -4448,28 +4464,24 @@ private fun EmptyChat(
                 )
                 Text(
                     if (capsule) "切换为圆形失重水球" else "切换为液态胶囊水囊",
-                    style = MaterialTheme.typography.labelMedium,
-                    fontSize = 12.5.sp,
+                    style = ClearType.Label,
+                    fontWeight = FontWeight.Medium,
                     color = c.text,
                 )
             }
             quick.forEachIndexed { i, item ->
-                Row(
-                    modifier = Modifier
-                        .liquidEnter(index = i + 1)
-                        .height(38.dp)
-                        .clip(RoundedCornerShape(LiquidRadius.pill))
-                        .background(liquid.pillFill)
-                        .liquidClickable(scale = 0.96f, onClick = { onQuickAsk(item.first) })
-                        .padding(horizontal = 14.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(7.dp),
+                GlassChip(
+                    onClick = { onQuickAsk(item.first) },
+                    modifier = Modifier.liquidEnter(index = i + 1),
+                    height = 38.dp,
+                    contentPadding = PaddingValues(horizontal = 14.dp),
+                    horizontalArrangement = Arrangement.spacedBy(7.dp, Alignment.CenterHorizontally),
                 ) {
                     Icon(item.second, contentDescription = null, tint = c.brand, modifier = Modifier.size(14.dp))
                     Text(
                         item.first,
-                        style = MaterialTheme.typography.labelMedium,
-                        fontSize = 12.5.sp,
+                        style = ClearType.Label,
+                        fontWeight = FontWeight.Medium,
                         color = c.text,
                     )
                 }
@@ -4513,49 +4525,65 @@ private fun ApprovalDialog(
     onStop: () -> Unit = {},
 ) {
     val c = DshTheme2.colors
-    AlertDialog(
-        onDismissRequest = { onApproval(false, false) },
-        containerColor = c.panel,
-        title = { Text("允许执行 ${approval.toolName}？") },
-        text = {
-            Column {
-                Text(
-                    approval.summary,
-                    style = MaterialTheme.typography.bodySmall.copy(fontFamily = FontFamily.Monospace),
-                    maxLines = 8,
-                    modifier = Modifier
-                        .heightIn(max = 160.dp)
-                        .verticalScroll(rememberScrollState()),
-                )
-                Spacer(Modifier.height(8.dp))
-                Text(
-                    // 只有 bash 真的不受工作区限制；其它工具不能再跟着写这句（M88-I 收口）。
-                    if (approval.toolName == "bash") {
-                        "工具在 App 工作区里执行；bash 不受工作区限制，请确认命令安全。"
-                    } else {
-                        "工具在 App 工作区里执行，请确认参数与操作安全。"
-                    },
-                    style = MaterialTheme.typography.labelSmall,
-                    color = c.faint,
-                )
+    GlassDialog(
+        onDismiss = { onApproval(false, false) },
+        title = "允许执行 ${approval.toolName}？",
+        icon = Icons.Rounded.Lock,
+        accent = Candy.Tangerine,
+        confirm = "允许一次",
+        onConfirm = { onApproval(true, false) },
+        dismiss = "拒绝",
+        onDismissButton = { onApproval(false, false) },
+    ) {
+        Text(
+            approval.summary,
+            style = MaterialTheme.typography.bodySmall.copy(fontFamily = FontFamily.Monospace),
+            color = c.text,
+            maxLines = 8,
+            modifier = Modifier
+                .fillMaxWidth()
+                .flatWash(RoundedRectangle(14.dp))
+                .padding(10.dp)
+                .heightIn(max = 160.dp)
+                .verticalScroll(rememberScrollState()),
+        )
+        Spacer(Modifier.height(10.dp))
+        Text(
+            if (approval.toolName == "bash") {
+                "工具在 App 工作区里执行；bash 不受工作区限制，请确认命令安全。"
+            } else {
+                "工具在 App 工作区里执行，请确认参数与操作安全。"
+            },
+            style = MaterialTheme.typography.labelSmall,
+            color = c.faint,
+        )
+        Spacer(Modifier.height(10.dp))
+        Row(
+            Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            GlassPill(
+                onClick = { onApproval(true, true) },
+                height = 38.dp,
+                tint = Candy.Mint,
+                modifier = Modifier.weight(1f),
+            ) {
+                Text("总是允许", style = ClearType.Label, fontWeight = FontWeight.SemiBold, color = Color.White)
             }
-        },
-        confirmButton = {
-            TextButton(onClick = { onApproval(true, false) }) { Text("允许一次") }
-        },
-        dismissButton = {
-            Row {
-                TextButton(onClick = { onStop() }) { Text("停止本轮", color = c.danger) }
-                TextButton(onClick = { onApproval(false, false) }) { Text("拒绝") }
-                TextButton(onClick = { onApproval(true, true) }) { Text("总是允许") }
+            GlassPill(
+                onClick = { onStop() },
+                height = 38.dp,
+                tint = Candy.Tomato,
+                modifier = Modifier.weight(1f),
+            ) {
+                Text("停止本轮", style = ClearType.Label, fontWeight = FontWeight.SemiBold, color = Color.White)
             }
-        },
-    )
+        }
+    }
 }
 
 /**
- * 会话提醒面板：列出当前会话的提醒（标题 + 下次触发 + 状态），可手动删除。
- * 提醒由模型用 `schedule_*` 工具创建；这里只做查看/删除（「当前会话」语义与快照文案一致）。
+ * 会话提醒面板：Artefact GlassSheet。
  */
 @Composable
 private fun SchedulesDialog(
@@ -4564,56 +4592,50 @@ private fun SchedulesDialog(
     onDismiss: () -> Unit,
 ) {
     val c = DshTheme2.colors
-    AlertDialog(
-        onDismissRequest = onDismiss,
-        containerColor = c.panel,
-        title = { Text("会话提醒", fontWeight = FontWeight.SemiBold) },
-        text = {
-            Column(
-                Modifier.heightIn(max = 420.dp).verticalScroll(rememberScrollState()),
-                verticalArrangement = Arrangement.spacedBy(10.dp),
-            ) {
-                if (tasks.isEmpty()) {
-                    Text(
-                        "这个会话还没有提醒。让模型「30 分钟后提醒我…」即可创建。",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = c.faint,
-                    )
-                } else {
-                    tasks.forEach { task ->
-                        Surface(
-                            Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp)),
-                            color = c.surfaceAlt,
-                            shape = RoundedCornerShape(12.dp),
-                        ) {
-                            Row(
-                                Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                            ) {
-                                Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                                    Text(
-                                        task.title,
-                                        style = MaterialTheme.typography.bodyMedium,
-                                        fontWeight = FontWeight.Medium,
-                                        color = c.text,
-                                    )
-                                    Text(
-                                        if (task.active) {
-                                            "下次 ${ScheduleTime.localText(task.nextRunAt, task.timing.timeZone)}"
-                                        } else {
-                                            "已结束"
-                                        },
-                                        style = MaterialTheme.typography.labelSmall,
-                                        color = c.faint,
-                                    )
-                                }
-                                TextButton(onClick = { onDelete(task.id) }) { Text("删除", color = c.faint) }
-                            }
+    GlassSheet(onDismiss = onDismiss, title = "会话提醒") {
+        Column(
+            Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 18.dp)
+                .heightIn(max = 420.dp)
+                .verticalScroll(rememberScrollState()),
+            verticalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
+            if (tasks.isEmpty()) {
+                Text(
+                    "这个会话还没有提醒。让模型「30 分钟后提醒我…」即可创建。",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = c.faint,
+                )
+            } else {
+                tasks.forEach { task ->
+                    Row(
+                        Modifier
+                            .fillMaxWidth()
+                            .flatWash(RoundedRectangle(16.dp))
+                            .padding(horizontal = 14.dp, vertical = 12.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                            Text(
+                                task.title,
+                                style = ClearType.BodyStrong,
+                                color = c.text,
+                            )
+                            Text(
+                                if (task.active) {
+                                    "下次 ${ScheduleTime.localText(task.nextRunAt, task.timing.timeZone)}"
+                                } else {
+                                    "已结束"
+                                },
+                                style = MaterialTheme.typography.labelSmall,
+                                color = c.faint,
+                            )
                         }
+                        TextButton(onClick = { onDelete(task.id) }) { Text("删除", color = Candy.Tomato) }
                     }
                 }
             }
-        },
-        confirmButton = { TextButton(onClick = onDismiss) { Text("关闭") } },
-    )
+        }
+    }
 }

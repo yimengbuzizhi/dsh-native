@@ -45,6 +45,8 @@ class PluginRequestMiddleware(
 
     override val id: String = "$pluginId/request"
 
+    override val hasStreamTransform: Boolean get() = enabled(meta.stream)
+
     override suspend fun assembleSystemPrompt(prompt: String, context: RequestContext): String? {
         if (!enabled(meta.assemble)) return null
         val reply = dispatchJson(

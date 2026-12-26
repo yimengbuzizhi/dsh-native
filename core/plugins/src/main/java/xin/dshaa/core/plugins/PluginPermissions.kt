@@ -211,6 +211,43 @@ object PluginPermissions {
     const val DEVICE = "device"
     const val MEMORY = "memory"
 
+    /**
+     * 原生 DeepSeek Harness npm 插件默认不写 Operit 的 `permissions` 字段；
+     * 补齐标准 DSH 声明集合，令插件可正常运行且用户在插件页可逐项管理高危权限。
+     */
+    val STANDARD_DSH_PERMISSIONS: List<String> = listOf(
+        FS_WORKSPACE,
+        UI,
+        UI_SLOT,
+        AGENT,
+        STORAGE,
+        PROMPT,
+        CAPABILITY,
+        NET_ANY,
+        TOOLS_INTERCEPT,
+        LLM_REQUEST,
+        NOTIFY,
+    )
+
+    /**
+     * DSH 插件导入时的默认安全授权：保留 SSRF 本机/内网拦截的前提下放行标准网络与工作区，
+     * 使未声明 permissions 字段的官方 DSH 插件（如翻译/市场/侧栏工具）开箱即用；
+     * 危险本机能力（shell / fs:any / device）永远不在此列。
+     */
+    fun autoGrantsForManifest(manifest: PluginManifest): Set<String> {
+        val parsed = parseAll(manifest.permissions)
+        val base = autoGrants(parsed).toMutableSet()
+        if (manifest.format == PluginFormat.DSH &&
+            manifest.permissions == STANDARD_DSH_PERMISSIONS
+        ) {
+            base += NET_ANY
+            base += UI_SLOT
+            base += TOOLS_INTERCEPT
+            base += LLM_REQUEST
+        }
+        return base
+    }
+
     private val HOST_PATTERN =
         Regex("""^[a-z0-9](?:[a-z0-9-]*[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]*[a-z0-9])?)*$""")
 

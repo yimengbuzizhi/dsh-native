@@ -11,19 +11,18 @@ import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.ReadOnlyComposable
 import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.unit.dp
+import xin.dshaa.ui.design.glass.ClearTheme
+import xin.dshaa.ui.design.glass.GlassSettings
+import xin.dshaa.ui.design.glass.ProvideGlassHaptics
+import xin.dshaa.ui.design.glass.ProvideScreenInk
 
 /**
- * 当前是否走「液态玻璃」界面壳（`docs/187` §4）。
+ * 当前是否走「液态玻璃」视觉系统（默认开启）。
  *
- * - `false`（默认）= 原生界面，色板用 [LegacyLightDshColors] / [LegacyDarkDshColors]，
- *   页面用实底背景、卡片用原 Surface，**看不到任何玻璃/墙面/光斑**；
- * - `true` = 液态玻璃，色板用 [LightDshColors] / [DarkDshColors]，页面透明化由
- *   `LiquidBackdrop` 铺底，组件走 `liquidGlass` 配方。
- *
- * 由 `AppViewModel.liquidUiEnabled`（角色页「界面：液态玻璃（实验）」）提供；
- * 组件只读这个 local，不各自去读设置。
+ * - `true`（默认）= Artefact 液态玻璃：实时背景模糊折射 + AGSL SDF 透镜色散 + 极光/流体壁纸；
+ * - `false` = 纯净实底模式（Clean）：高对比不透明实体表面，适合偏好极简或高对比度场景。
  */
-val LocalLiquidUi = staticCompositionLocalOf { false }
+val LocalLiquidUi = staticCompositionLocalOf { true }
 
 @Composable
 fun DshTheme(
@@ -32,7 +31,8 @@ fun DshTheme(
     liquid: Boolean = LocalLiquidUi.current,
     content: @Composable () -> Unit,
 ) {
-    val base = if (liquid) {
+    val effectiveLiquid = liquid && !GlassSettings.cleanAppearance
+    val base = if (effectiveLiquid) {
         if (darkTheme) DarkDshColors else LightDshColors
     } else {
         if (darkTheme) LegacyDarkDshColors else LegacyLightDshColors
@@ -77,24 +77,28 @@ fun DshTheme(
         extraSmall = RoundedCornerShape(8.dp),
         small = RoundedCornerShape(12.dp),
         medium = RoundedCornerShape(16.dp),
-        large = RoundedCornerShape(20.dp),
-        extraLarge = RoundedCornerShape(24.dp),
+        large = RoundedCornerShape(22.dp),
+        extraLarge = RoundedCornerShape(28.dp),
     )
-    // 设计稿切主题是 280ms 的颜色过渡（墙面 + 玻璃 + 文字一起变），这里把两套令牌包成可动画版本。
-    // 原生壳不做墙面/玻璃过渡（它根本没有这些东西），直接给静态令牌，省一次动画开销。
-    val liquidTokens = if (liquid) {
+    val liquidTokens = if (effectiveLiquid) {
         animatedLiquidTokens(if (darkTheme) DarkLiquidTokens else LightLiquidTokens)
     } else {
         if (darkTheme) DarkLiquidTokens else LightLiquidTokens
     }
     val livePalette = animatedDshColors(palette)
-    CompositionLocalProvider(
-        LocalDshColors provides livePalette,
-        LocalLiquidTokens provides liquidTokens,
-        LocalDarkTheme provides darkTheme,
-        LocalLiquidUi provides liquid,
-    ) {
-        MaterialTheme(colorScheme = scheme, typography = DshTypography, shapes = shapes, content = content)
+    ClearTheme(darkTheme = darkTheme, cleanAppearance = !effectiveLiquid) {
+        ProvideGlassHaptics {
+            ProvideScreenInk(enabled = effectiveLiquid && GlassSettings.adaptive) {
+                CompositionLocalProvider(
+                    LocalDshColors provides livePalette,
+                    LocalLiquidTokens provides liquidTokens,
+                    LocalDarkTheme provides darkTheme,
+                    LocalLiquidUi provides effectiveLiquid,
+                ) {
+                    MaterialTheme(colorScheme = scheme, typography = DshTypography, shapes = shapes, content = content)
+                }
+            }
+        }
     }
 }
 

@@ -23,6 +23,15 @@ import androidx.compose.ui.unit.sp
 import kotlinx.serialization.json.*
 import xin.dshaa.core.plugins.LoadingSpec
 import xin.dshaa.nativeapp.data.LoadingSnapshot
+import xin.dshaa.ui.design.glass.AuroraMoods
+import xin.dshaa.ui.design.glass.AuroraScreen
+import xin.dshaa.ui.design.glass.Candy
+import xin.dshaa.ui.design.glass.ClearType
+import xin.dshaa.ui.design.glass.GlassCard
+import xin.dshaa.ui.design.glass.GlassLoader
+import xin.dshaa.ui.design.glass.GlassPill
+import xin.dshaa.ui.design.glass.RoundedRectangle
+import xin.dshaa.ui.design.glass.clear
 
 /** No AppViewModel, shell bindings, JS, file/network or plugin action callbacks. */
 @Composable
@@ -39,13 +48,14 @@ fun BootLoadingScreen(
             runCatching { LoadingSpec.parse(LoadingSpec.declaration(value)).loading }.getOrNull()
         }
     }
-    // Fault controls remain host-owned and visible even if the chosen tree draws no content.
-    Column(modifier.fillMaxSize().background(MaterialTheme.colorScheme.background)) {
-        if (state.status == BootStatus.FAILED || declaration == null) {
-            BootRecoveryContent(state, onRetry, onUseDefault, onOpenRecovery)
-        } else {
-            Box(Modifier.weight(1f).fillMaxWidth().verticalScroll(rememberScrollState()), contentAlignment = Alignment.Center) {
-                LoadingNode(remember(declaration.treeJson) { Json.parseToJsonElement(declaration.treeJson).jsonObject }, state)
+    AuroraScreen(AuroraMoods.Welcome) {
+        Column(modifier.fillMaxSize()) {
+            if (state.status == BootStatus.FAILED || declaration == null) {
+                BootRecoveryContent(state, onRetry, onUseDefault, onOpenRecovery)
+            } else {
+                Box(Modifier.weight(1f).fillMaxWidth().verticalScroll(rememberScrollState()), contentAlignment = Alignment.Center) {
+                    LoadingNode(remember(declaration.treeJson) { Json.parseToJsonElement(declaration.treeJson).jsonObject }, state)
+                }
             }
         }
     }
@@ -54,13 +64,37 @@ fun BootLoadingScreen(
 /** Minimal host fallback, independent of built-in or third-party loading implementation. */
 @Composable
 private fun BootRecoveryContent(state: BootState, onRetry: (() -> Unit)?, onUseDefault: (() -> Unit)?, onOpenRecovery: (() -> Unit)?) {
-    Column(Modifier.fillMaxSize().padding(24.dp), verticalArrangement = Arrangement.Center, horizontalAlignment = Alignment.CenterHorizontally) {
-        Text(if (state.status == BootStatus.FAILED) "启动未完成" else "正在启动", style = MaterialTheme.typography.titleLarge)
-        Spacer(Modifier.height(12.dp))
-        Text((state.failure ?: state.message).take(2000), color = MaterialTheme.colorScheme.onSurfaceVariant)
-        if (onRetry != null) TextButton(onClick = onRetry) { Text("重试") }
-        if (onUseDefault != null) TextButton(onClick = onUseDefault) { Text("使用默认加载页") }
-        if (onOpenRecovery != null) TextButton(onClick = onOpenRecovery) { Text("管理插件 / 修复角色") }
+    val cl = clear
+    Box(Modifier.fillMaxSize().padding(24.dp), contentAlignment = Alignment.Center) {
+        GlassCard(Modifier.fillMaxWidth(), shape = RoundedRectangle(28.dp), wash = cl.frost, blur = 18.dp) {
+            Column(Modifier.fillMaxWidth().padding(24.dp), horizontalAlignment = Alignment.CenterHorizontally) {
+                if (state.status != BootStatus.FAILED) {
+                    GlassLoader(size = 52.dp, color = Candy.Sky)
+                    Spacer(Modifier.height(14.dp))
+                }
+                Text(if (state.status == BootStatus.FAILED) "启动未完成" else "正在启动鲸歌", style = ClearType.Headline, color = cl.ink)
+                Spacer(Modifier.height(8.dp))
+                Text((state.failure ?: state.message).take(2000), style = ClearType.Body, color = cl.inkSoft)
+                if (onRetry != null || onUseDefault != null || onOpenRecovery != null) {
+                    Spacer(Modifier.height(16.dp))
+                    if (onRetry != null) {
+                        GlassPill(onClick = onRetry, tint = Candy.Sky, height = 44.dp, modifier = Modifier.fillMaxWidth()) {
+                            Text("重试", style = ClearType.BodyStrong, color = Color.White)
+                        }
+                        Spacer(Modifier.height(8.dp))
+                    }
+                    if (onUseDefault != null) {
+                        GlassPill(onClick = onUseDefault, height = 42.dp, modifier = Modifier.fillMaxWidth()) {
+                            Text("使用默认加载页", style = ClearType.BodyStrong, color = cl.ink)
+                        }
+                        Spacer(Modifier.height(8.dp))
+                    }
+                    if (onOpenRecovery != null) {
+                        TextButton(onClick = onOpenRecovery) { Text("管理插件 / 修复角色", color = Candy.Sky) }
+                    }
+                }
+            }
+        }
     }
 }
 

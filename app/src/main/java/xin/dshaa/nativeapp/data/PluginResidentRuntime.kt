@@ -187,6 +187,8 @@ class PluginResidentRuntime(
         val storageHooks: StorageHooksMeta = StorageHooksMeta(),
         /** M87-C：注册的插槽 id（`slot/id`，供诊断/dump；渲染以 plugins.json 的声明为准）。 */
         val slots: List<String> = emptyList(),
+        /** DSH `ctx.webServer` 注册的 HTTP 路由路径（精确或前缀）。 */
+        val webRoutes: List<String> = emptyList(),
         /** M84-M：callId → 本次 stream 的增量接收器（插件 `emit` 同步回灌进来）。 */
         val streamSinks: ConcurrentHashMap<String, (String) -> Unit>,
         var startedAt: Long,
@@ -259,6 +261,47 @@ class PluginResidentRuntime(
     /** M87-E：这个插件订阅的会话事件名（`session/event` / 具体事件 / `*`）。 */
     fun subscriptionsOf(pluginId: String): List<String> = residencies[pluginId]?.subscriptions?.toList().orEmpty()
 
+    /** DSH `ctx.webServer`：该插件常驻实例已注册的 HTTP 路由路径。 */
+    fun webRoutesOf(pluginId: String): List<String> = residencies[pluginId]?.webRoutes?.toList().orEmpty()
+
+    /** 按请求路径匹配最具体的已常驻插件路由（优先精确/最长前缀匹配），返回归属 pluginId。 */
+    fun findWebRouteOwner(path: String): String? {
+        val cleanPath = path.substringBefore('?').ifBlank { "/" }
+        var bestPlugin: String? = null
+        var bestLen = -1
+        for ((id, residency) in residencies) {
+            for (route in residency.webRoutes) {
+                val p = if (route.startsWith("/")) route else "/$route"
+                val matches = (p == "/") || (cleanPath == p) ||
+                    cleanPath.startsWith(if (p.endsWith("/")) p else "$p/")
+                if (matches && p.length > bestLen) {
+                    bestLen = p.length
+                    bestPlugin = id
+                }
+            }
+        }
+        return bestPlugin
+    }
+
+    /** 把客户端 WebView 发起的 HTTP 请求 dispatch 给对应的常驻插件 `ctx.webServer` handler。 */
+    fun dispatchWebRequest(
+        pluginId: String,
+        method: String,
+        url: String,
+        headers: Map<String, String> = emptyMap(),
+        bodyBase64: String = "",
+        timeoutMs: Long = 25_000,
+    ): JsOutcome? {
+        val payload = buildJsonObject {
+            put("method", method.uppercase())
+            put("url", url)
+            put("path", url.substringBefore('?').ifBlank { "/" })
+            put("headers", buildJsonObject { headers.forEach { (k, v) -> put(k, v) } })
+            if (bodyBase64.isNotEmpty()) put("bodyBase64", bodyBase64)
+        }.toString()
+        return dispatch(pluginId, "web.request", payload, timeoutMs)
+    }
+
     /** Only stream callbacks actually registered by this runtime, not stale dry-run metadata. */
     fun streamsOf(pluginId: String): List<String> = residencies[pluginId]?.streams?.toList().orEmpty()
 
@@ -275,7 +318,7 @@ class PluginResidentRuntime(
                     record.shells.isNotEmpty() || record.agents.isNotEmpty() ||
                     record.storages.isNotEmpty() || record.prompts.isNotEmpty() ||
                     record.capabilities.isNotEmpty() || record.toolMiddleware || record.llmMiddleware ||
-                    record.storageHooks || record.slots.isNotEmpty()) &&
+                    record.storageHooks || record.slots.isNotEmpty() || record.webRoutes.isNotEmpty()) &&
                 File(record.path, record.main).isFile
         }
         val wantedIds = wanted.map { it.id }.toSet()
@@ -897,6 +940,7 @@ class PluginResidentRuntime(
             var llmMiddleware = LlmMiddlewareMeta()
             var storageHooks = StorageHooksMeta()
             var slotIds: List<String> = emptyList()
+            var webRoutes: List<String> = emptyList()
             var cleanups = 0
             var startError: String? = null
             when (outcome.status) {
@@ -917,6 +961,7 @@ class PluginResidentRuntime(
                         llmMiddleware = parsed.llmMiddleware
                         storageHooks = parsed.storageHooks
                         slotIds = parsed.slots
+                        webRoutes = parsed.webRoutes
                         cleanups = parsed.cleanups
                         if (parsed.error.isNotBlank()) startError = parsed.error
                     }
@@ -929,7 +974,7 @@ class PluginResidentRuntime(
                 (keys.isEmpty() && subscriptions.isEmpty() && cleanups == 0 && streams.isEmpty() &&
                     shells.isEmpty() && agents.isEmpty() && storages.isEmpty() && prompts.isEmpty() &&
                     capabilities.isEmpty() && toolMiddleware.isEmpty && llmMiddleware.isEmpty &&
-                    storageHooks.isEmpty && slotIds.isEmpty())
+                    storageHooks.isEmpty && slotIds.isEmpty() && webRoutes.isEmpty())
             ) {
                 addError(record.id, startError ?: "插件没有注册投影/事件订阅/清理器/stream/壳/回合/存储/提示词/能力")
                 Log.w(TAG, "resident start failed for ${record.id}: ${startError ?: "nothing registered"}")
@@ -956,6 +1001,7 @@ class PluginResidentRuntime(
                 llmMiddleware = llmMiddleware,
                 storageHooks = storageHooks,
                 slots = slotIds,
+                webRoutes = webRoutes,
                 streamSinks = streamSinks,
                 startedAt = System.currentTimeMillis(),
                 error = null,
@@ -1287,6 +1333,8 @@ class PluginResidentRuntime(
         val storageHooks: StorageHooksMeta,
         /** M87-C：注册的插槽 id（`slot/id`）。 */
         val slots: List<String>,
+        /** DSH `ctx.webServer` 注册的 HTTP 路由。 */
+        val webRoutes: List<String>,
         val cleanups: Int,
         val error: String,
     )
@@ -1337,6 +1385,9 @@ class PluginResidentRuntime(
                 (element as? JsonObject)?.get("id")?.let { runCatching { it.jsonPrimitive.content }.getOrNull() }
             }.orEmpty()
         }.getOrDefault(emptyList())
+        val webRoutes = runCatching {
+            obj["webRoutes"]?.jsonArray?.mapNotNull { runCatching { it.jsonPrimitive.content }.getOrNull() }.orEmpty()
+        }.getOrDefault(emptyList())
         val cleanups = runCatching {
             obj["cleanups"]?.jsonPrimitive?.longOrNull?.toInt() ?: 0
         }.getOrDefault(0)
@@ -1356,6 +1407,7 @@ class PluginResidentRuntime(
             parseLlmMiddleware(obj["llmMiddleware"] as? JsonObject),
             parseStorageHooks(obj["storageHooks"] as? JsonObject),
             slotIds,
+            webRoutes,
             cleanups,
             errors.joinToString("\n").take(800),
         )
