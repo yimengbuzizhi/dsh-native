@@ -62,6 +62,27 @@ class SessionRepository(val root: File) {
 
     private val decoder = SessionCodec
 
+    init {
+        cleanStaleTempFiles()
+    }
+
+    /** 清理异常崩溃留下的半截 .tmp 文件，避免长期占用磁盘。 */
+    private fun cleanStaleTempFiles() {
+        if (!root.isDirectory) return
+        runCatching {
+            root.listFiles()?.forEach { ws ->
+                if (!ws.isDirectory || ws.name == TRASH_DIR) return@forEach
+                ws.listFiles()?.forEach { dir ->
+                    if (!dir.isDirectory) return@forEach
+                    val tmp = File(dir, "session.v4.jsonl.zstd.tmp")
+                    if (tmp.isFile && System.currentTimeMillis() - tmp.lastModified() > 60_000L) {
+                        tmp.delete()
+                    }
+                }
+            }
+        }
+    }
+
     fun list(): List<SessionSummary> {
         if (!root.isDirectory) return emptyList()
         val out = ArrayList<SessionSummary>()
@@ -169,6 +190,7 @@ class SessionRepository(val root: File) {
     fun trash(id: String): Boolean {
         val file = findFile(id) ?: return false
         val dir = file.parentFile ?: return false
+        SessionStreams.closeUnder(dir)
         val trashDir = File(root, ".trash").apply { mkdirs() }
         val target = File(trashDir, "${id}-${System.currentTimeMillis()}")
         return runCatching { dir.renameTo(target) }.getOrDefault(false)
@@ -183,6 +205,7 @@ class SessionRepository(val root: File) {
     fun trashWorkspace(cwd: String): Boolean {
         val dir = File(root, WorkspaceSlug.of(cwd))
         if (!dir.isDirectory) return true // 没有会话就是空工作区，直接算成功
+        SessionStreams.closeUnder(dir)
         val trashDir = File(root, TRASH_DIR).apply { mkdirs() }
         val target = File(trashDir, "${dir.name}-${System.currentTimeMillis()}")
         return runCatching { dir.renameTo(target) }.getOrDefault(false)
@@ -276,6 +299,7 @@ class SessionRepository(val root: File) {
     fun purge(id: String): Boolean {
         val file = findFile(id) ?: return false
         val dir = file.parentFile ?: return false
+        SessionStreams.closeUnder(dir)
         val trashed = dir.parentFile?.name == TRASH_DIR
         if (trashed) return purgeTrashed(dir.name)
         return runCatching { dir.deleteRecursively() }.getOrDefault(false)
@@ -287,6 +311,7 @@ class SessionRepository(val root: File) {
             val decoded = decoder.decode(file.readBytes())
             val session = SessionSession(file, decoded.header, decoded.events)
             session.appendTitle(title.take(80))
+            session.closeStream()
             true
         }.getOrDefault(false)
     }
@@ -434,9 +459,34 @@ open class SessionSession(
     /** 旧版备份导入的只读副本：App 不允许继续 append。 */
     val readOnly: Boolean = false,
 ) {
+    /**
+     * 事件存储：只追加数组 + 不可变快照视图。
+     *
+     * 旧实现每条事件 `events = events + appended`，千条会话一次流式就是 O(n²) 的整表复制。
+     * 现在快照 = (数组引用, 长度)：追加只写长度之外的槽位，扩容换新数组，旧快照永远不变；
+     * 追加摊还 O(1)，读快照 O(1)，读端拿到的 List 仍然是稳定不可变的。
+     */
+    private var eventItems: Array<Any?> = initialEvents.toTypedArray<Any?>().copyOf(maxOf(16, initialEvents.size * 2))
+    private var eventCount: Int = initialEvents.size
+
     @Volatile
-    var events: List<SessionEvent> = initialEvents
+    var events: List<SessionEvent> = EventsView(eventItems, eventCount)
         private set
+
+    private fun pushEvent(event: SessionEvent) {
+        if (eventCount == eventItems.size) eventItems = eventItems.copyOf(eventItems.size * 2)
+        eventItems[eventCount] = event
+        eventCount += 1
+        events = EventsView(eventItems, eventCount)
+    }
+
+    /** tool/result 已落库的 callId 索引（取消收尾/截断补写去重用，避免每次全表扫描）。 */
+    private val toolResultIds: MutableSet<String> = java.util.concurrent.ConcurrentHashMap.newKeySet<String>().also { set ->
+        initialEvents.forEach { event -> toolResultCallId(event)?.let(set::add) }
+    }
+
+    /** 这条调用的 tool_result 是否已经落在会话里。 */
+    fun hasToolResult(callId: String): Boolean = callId in toolResultIds
 
     /**
      * M84-H：每条事件落库后的同步回调（插件会话投影按事件折叠）。
@@ -503,7 +553,8 @@ open class SessionSession(
         val line = SessionCodec.encodeEvent(type, mySeq, now, data, surfaceOp, sourceEventSeqs)
         persist(line)
         val appended = SessionEvent(type, mySeq, now, data, surfaceOp)
-        events = events + appended
+        pushEvent(appended)
+        toolResultCallId(appended)?.let(toolResultIds::add)
         if (eventListeners.isNotEmpty()) {
             for (listener in eventListeners) {
                 try {
@@ -523,16 +574,55 @@ open class SessionSession(
      * 从而证明会话**事件存储**也不是写死文件（`appendRaw` 的 seq/events 语义保持不变）。
      */
     protected open fun persist(line: String) {
-        FileOutputStream(file, true).use { out ->
-            out.write(ZstdFrames.compressFrame(line + "\n"))
+        val frame = ZstdFrames.compressFrame(line + "\n")
+        try {
+            appendStream().write(frame)
+        } catch (_: java.io.IOException) {
+            // 流可能刚被全局上限回收（其他线程关掉）：关闭的流一个字节都没写，重开重试一次。
+            releaseStream()
+            appendStream().write(frame)
         }
+    }
+
+    /**
+     * 复用的追加流（旧实现每条事件 open/close 一次文件）。
+     * 全局只保留最近用过的 [SessionStreams.MAX_OPEN] 个，短命的临时会话对象不会泄漏 fd。
+     * 会话目录被移走（删除到回收站）后不再往旧 inode 写，重开时和旧实现一样报错。
+     */
+    private val stream = java.util.concurrent.atomic.AtomicReference<FileOutputStream?>(null)
+
+    private fun appendStream(): FileOutputStream {
+        val existing = stream.get()
+        if (existing != null) {
+            if (file.exists()) {
+                SessionStreams.touch(this)
+                return existing
+            }
+            releaseStream()
+        }
+        val opened = FileOutputStream(file, true)
+        stream.getAndSet(opened)?.let { runCatching { it.close() } }
+        SessionStreams.touch(this)
+        return opened
+    }
+
+    /** 关闭复用的追加流（任意线程；不拿会话锁，避免与全局回收互相等待）。下次写入会自动重开。 */
+    internal fun releaseStream() {
+        stream.getAndSet(null)?.let { runCatching { it.close() } }
+    }
+
+    /** 会话不再使用时释放文件句柄（对象仍可继续读；再写会重开）。 */
+    open fun closeStream() {
+        SessionStreams.forget(this)
+        releaseStream()
     }
 
     /** Persisted outbox acknowledgments must follow a durable user/message, not only a closed stream. */
     @Synchronized
     open fun flushDurable() {
         check(!readOnly && file.isFile) { "会话尚未持久化" }
-        FileOutputStream(file, true).use { it.fd.sync() }
+        val synced = stream.get()?.let { runCatching { it.fd.sync() }.isSuccess } == true
+        if (!synced) FileOutputStream(file, true).use { it.fd.sync() }
     }
 
     fun startTurn(): Int {

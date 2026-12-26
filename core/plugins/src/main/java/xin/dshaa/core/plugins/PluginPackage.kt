@@ -53,11 +53,14 @@ object PluginPackage {
     private val SUMMARY_MANIFEST_NAMES = setOf("package.json", "manifest.json", PackageImporter.MANIFEST_NAME)
     private val FALLBACK_ENTRIES = listOf("index.js", "index.mjs", "index.cjs", "lib/index.js", "dist/index.js", "src/index.js")
 
-    /** 读 zip（含安全校验）。返回的路径已归一化，但还没剥公共顶层目录。 */
+    /** 读 zip / tgz / tar.gz / tar（含安全校验）。返回的路径已归一化，但还没剥公共顶层目录。 */
     fun read(file: File): ArchiveRead {
         if (!file.isFile) return ArchiveRead.Failed("文件不存在")
         if (file.length() > MAX_ARCHIVE_BYTES) {
             return ArchiveRead.Failed("压缩包太大（>${MAX_ARCHIVE_BYTES / 1024 / 1024}MB），不是插件包？")
+        }
+        if (isGzip(file) || isTar(file)) {
+            return readTar(file, gzipped = isGzip(file))
         }
         val entries = LinkedHashMap<String, ByteArray>()
         var total = 0L
@@ -100,6 +103,179 @@ object PluginPackage {
         return ArchiveRead.Ok(entries.map { PluginFile(it.key, it.value) })
     }
 
+    /** 魔数检测：是否 gzip（npm pack 产出的 `.tgz` / `.tar.gz`）。 */
+    fun isGzip(file: File): Boolean = runCatching {
+        file.inputStream().use { input ->
+            val head = ByteArray(2)
+            input.read(head) == 2 && (head[0].toInt() and 0xFF) == 0x1F && (head[1].toInt() and 0xFF) == 0x8B
+        }
+    }.getOrDefault(false)
+
+    /** 魔数检测：是否未压缩的 POSIX USTAR `.tar`。 */
+    fun isTar(file: File): Boolean = runCatching {
+        if (file.length() < 512) return@runCatching false
+        file.inputStream().use { input ->
+            val header = ByteArray(512)
+            if (readFully(input, header) < 512) return@use false
+            val magic = String(header, 257, 5, Charsets.US_ASCII)
+            magic == "ustar"
+        }
+    }.getOrDefault(false)
+
+    /** 纯 JVM 流式读取 `.tgz` / `.tar.gz` / `.tar`（支持 USTAR prefix、GNU LongName 'L' 与 PAX 'x' 路径）。 */
+    private fun readTar(file: File, gzipped: Boolean): ArchiveRead {
+        val entries = LinkedHashMap<String, ByteArray>()
+        var total = 0L
+        try {
+            val baseStream: InputStream = file.inputStream().buffered()
+            val stream: InputStream = if (gzipped) java.util.zip.GZIPInputStream(baseStream) else baseStream
+            stream.use { tar ->
+                val header = ByteArray(512)
+                var count = 0
+                var pendingLongName: String? = null
+                var pendingPaxPath: String? = null
+                while (true) {
+                    val got = readFully(tar, header)
+                    if (got < 512) break
+                    if (header.all { it == 0.toByte() }) break
+                    val size = parseTarOctal(header, 124, 12)
+                    if (size < 0) return ArchiveRead.Failed("tar 文件头损坏（size 非法）")
+                    val typeFlag = header[156].toInt().toChar()
+                    val namePart = readTarString(header, 0, 100)
+                    val prefixPart = readTarString(header, 345, 155)
+                    val combinedName = if (prefixPart.isNotEmpty()) "$prefixPart/$namePart" else namePart
+                    val pad = ((512L - (size % 512L)) % 512L)
+                    when (typeFlag) {
+                        'L' -> {
+                            // GNU LongName 扩展头：正文即下一条目的完整路径
+                            if (size > 65_536) return ArchiveRead.Failed("tar 长路径异常（>${size}B）")
+                            val rawBytes = readExact(tar, size.toInt())
+                                ?: return ArchiveRead.Failed("tar 提前截断")
+                            skipExact(tar, pad)
+                            pendingLongName = rawBytes.toString(Charsets.UTF_8).trimEnd('\u0000', '\n', '\r')
+                            continue
+                        }
+                        'x', 'g' -> {
+                            // PAX 扩展头：解析 "len key=value\n" 中的 path=
+                            if (size > 256 * 1024) return ArchiveRead.Failed("tar PAX 头异常（>${size}B）")
+                            val rawBytes = readExact(tar, size.toInt())
+                                ?: return ArchiveRead.Failed("tar 提前截断")
+                            skipExact(tar, pad)
+                            if (typeFlag == 'x') {
+                                pendingPaxPath = parsePaxPath(rawBytes.toString(Charsets.UTF_8))
+                            }
+                            continue
+                        }
+                        '5' -> {
+                            // 目录条目：跳过内容与填充
+                            skipExact(tar, size + pad)
+                            pendingLongName = null
+                            pendingPaxPath = null
+                            continue
+                        }
+                        '0', '\u0000' -> {
+                            val rawName = pendingPaxPath ?: pendingLongName ?: combinedName
+                            pendingLongName = null
+                            pendingPaxPath = null
+                            val path = normalizePath(rawName)
+                                ?: return ArchiveRead.Failed("压缩包里有不安全的路径：$rawName")
+                            if (isJunk(path)) {
+                                skipExact(tar, size + pad)
+                                continue
+                            }
+                            count++
+                            if (count > MAX_ENTRIES) {
+                                return ArchiveRead.Failed("压缩包文件数超过 $MAX_ENTRIES，不是插件包？")
+                            }
+                            if (size > MAX_ENTRY_BYTES) {
+                                return ArchiveRead.Failed("单个文件超过 ${MAX_ENTRY_BYTES / 1024 / 1024}MB：$path")
+                            }
+                            val bytes = readExact(tar, size.toInt())
+                                ?: return ArchiveRead.Failed("tar 条目提前截断：$path")
+                            skipExact(tar, pad)
+                            total += bytes.size
+                            if (total > MAX_TOTAL_BYTES) {
+                                return ArchiveRead.Failed("解压后总大小超过 ${MAX_TOTAL_BYTES / 1024 / 1024}MB")
+                            }
+                            entries[path] = bytes
+                        }
+                        else -> {
+                            // 跳过符号链接/硬链接/其他非普通文件条目，避免逃逸
+                            skipExact(tar, size + pad)
+                            pendingLongName = null
+                            pendingPaxPath = null
+                        }
+                    }
+                }
+            }
+        } catch (t: Throwable) {
+            return ArchiveRead.Failed("读不了这个 tar/tgz 压缩包：${t.message ?: t.javaClass.simpleName}")
+        }
+        if (entries.isEmpty()) return ArchiveRead.Failed("压缩包是空的")
+        if (looksLikeBomb(total, file.length())) {
+            return ArchiveRead.Failed(
+                "压缩比异常（${total / 1024}KB / ${file.length() / 1024}KB）：拒绝疑似压缩炸弹",
+            )
+        }
+        return ArchiveRead.Ok(entries.map { PluginFile(it.key, it.value) })
+    }
+
+    private fun readFully(input: InputStream, buf: ByteArray): Int {
+        var offset = 0
+        while (offset < buf.size) {
+            val n = input.read(buf, offset, buf.size - offset)
+            if (n < 0) break
+            offset += n
+        }
+        return offset
+    }
+
+    private fun readExact(input: InputStream, count: Int): ByteArray? {
+        val out = ByteArray(count)
+        return if (readFully(input, out) == count) out else null
+    }
+
+    private fun skipExact(input: InputStream, count: Long) {
+        var left = count
+        val scratch = ByteArray(4096)
+        while (left > 0) {
+            val n = input.read(scratch, 0, minOf(left, scratch.size.toLong()).toInt())
+            if (n < 0) break
+            left -= n
+        }
+    }
+
+    private fun readTarString(header: ByteArray, offset: Int, length: Int): String {
+        var end = offset
+        val max = offset + length
+        while (end < max && header[end] != 0.toByte()) end++
+        return String(header, offset, end - offset, Charsets.UTF_8)
+    }
+
+    private fun parseTarOctal(header: ByteArray, offset: Int, length: Int): Long {
+        // 支持 GNU 二进制大尺寸头（首字节最高位 0x80）和常规八进制
+        if ((header[offset].toInt() and 0x80) != 0) {
+            var value = 0L
+            for (i in 1 until length) {
+                value = (value shl 8) or (header[offset + i].toLong() and 0xFFL)
+            }
+            return value
+        }
+        val text = readTarString(header, offset, length).trim()
+        if (text.isEmpty()) return 0L
+        return text.toLongOrNull(8) ?: -1L
+    }
+
+    private fun parsePaxPath(text: String): String? {
+        for (line in text.lineSequence()) {
+            val space = line.indexOf(' ')
+            if (space <= 0) continue
+            val kv = line.substring(space + 1)
+            if (kv.startsWith("path=")) return kv.removePrefix("path=")
+        }
+        return null
+    }
+
     /** 解压总量 vs 压缩包大小；小 zip 至少按 [RATIO_FLOOR_BYTES] 算，避免正常小包误判。 */
     private fun looksLikeBomb(total: Long, archiveBytes: Long): Boolean =
         total > maxOf(archiveBytes, RATIO_FLOOR_BYTES) * MAX_RATIO
@@ -134,6 +310,12 @@ object PluginPackage {
      */
     fun summarizeZip(file: File): PackageSummary? {
         if (!file.isFile) return null
+        if (isGzip(file) || isTar(file)) {
+            return when (val read = readTar(file, gzipped = isGzip(file))) {
+                is ArchiveRead.Ok -> summarize(read.files)
+                is ArchiveRead.Failed -> null
+            }
+        }
         val manifests = ArrayList<PluginFile>(4)
         var totalBytes = 0L
         try {
@@ -293,8 +475,23 @@ object PluginPackage {
         val mainRaw = resolveEntryFromJson(json).orEmpty().ifEmpty { defaultMain }
         val main = normalizePath(mainRaw) ?: return ManifestRead.Failed("main 路径不合法：$mainRaw")
         // 权限：顶层 `permissions` 为准；DSH 的 package.json 也允许写在 `dsh.permissions`。
-        val permissionRaw = json.stringList("permissions").ifEmpty {
+        // 官方 DSH npm 插件的 package.json 不含 Operit 的 permissions 字段：识别出它是真实 DSH 插件
+        // （带 dsh 字段、exports["./client"] 或 @deepseek-ai/* 依赖）时，补齐标准 DSH 权限清单，
+        // 避免所有 fetch/fs/ui 能力被静默拦截且插件页连授权入口都没有。
+        val explicitPermissionRaw = json.stringList("permissions").ifEmpty {
             (json["dsh"] as? kotlinx.serialization.json.JsonObject)?.stringList("permissions").orEmpty()
+        }
+        val dshObject = json["dsh"] as? JsonObject
+        val exportsObj = json["exports"] as? JsonObject
+        val hasClientExport = exportsObj?.containsKey("./client") == true
+        val hasDeepSeekDeps = listOf("dependencies", "peerDependencies", "optionalDependencies").any { section ->
+            (json[section] as? JsonObject)?.keys?.any { it.startsWith("@deepseek-ai/") } == true
+        }
+        val isOfficialDshPackage = format == PluginFormat.DSH && (dshObject != null || hasClientExport || hasDeepSeekDeps)
+        val permissionRaw = if (explicitPermissionRaw.isEmpty() && isOfficialDshPackage) {
+            PluginPermissions.STANDARD_DSH_PERMISSIONS
+        } else {
+            explicitPermissionRaw
         }
         val permissions = PluginPermissions.parseAll(permissionRaw).map { it.raw }
         // ToolPkg/Operit 的配置：`config: { schema, default }`（docs/04 §6.1）。
@@ -303,9 +500,8 @@ object PluginPackage {
         val configSchema = (configObject?.get("schema") as? JsonObject)
             ?: configObject?.takeIf { it["type"] != null }
         val configDefaults = configObject?.get("default") as? JsonObject
-        // DSH 扩展字段：客户端半侧、组合包补丁、DSH 版本要求。手机只识别/展示，不执行 Web UI。
-        val dshObject = json["dsh"] as? JsonObject
-        val clientUi = dshObject?.get("client") != null
+        // DSH 扩展字段：客户端半侧（dsh.client 或 exports["./client"]）、组合包补丁、DSH 版本要求。
+        val clientUi = dshObject?.get("client") != null || hasClientExport
         val bundlePatch = run {
             val bundle = dshObject?.get("bundle") as? JsonObject ?: return@run null
             when (val patch = bundle["patch"]) {

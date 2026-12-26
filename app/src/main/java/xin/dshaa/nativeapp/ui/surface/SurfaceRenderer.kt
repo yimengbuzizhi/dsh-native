@@ -41,8 +41,8 @@ import androidx.compose.material.icons.rounded.Edit
 import androidx.compose.material.icons.rounded.ExpandLess
 import androidx.compose.material.icons.rounded.ExpandMore
 import androidx.compose.material.icons.rounded.Flag
+import androidx.compose.material.icons.automirrored.rounded.HelpOutline
 import androidx.compose.material.icons.rounded.Folder
-import androidx.compose.material.icons.rounded.HelpOutline
 import androidx.compose.material.icons.rounded.History
 import androidx.compose.material.icons.rounded.Home
 import androidx.compose.material.icons.rounded.Image as ImageIcon
@@ -842,7 +842,7 @@ private fun iconOf(name: String?): ImageVector = when (name?.lowercase()) {
     "expand", "expand_more", "down" -> Icons.Rounded.ExpandMore
     "collapse", "expand_less", "up" -> Icons.Rounded.ExpandLess
     "flag", "goal" -> Icons.Rounded.Flag
-    "help", "question" -> Icons.Rounded.HelpOutline
+    "help", "question" -> Icons.AutoMirrored.Rounded.HelpOutline
     "build" -> Icons.Rounded.Build
     "warning" -> Icons.Rounded.Warning
     "notifications" -> Icons.Rounded.Notifications

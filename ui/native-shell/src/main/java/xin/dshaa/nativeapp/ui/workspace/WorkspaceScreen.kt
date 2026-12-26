@@ -33,11 +33,15 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
+import androidx.compose.material.icons.automirrored.rounded.InsertDriveFile
 import androidx.compose.material.icons.rounded.ArrowUpward
 import androidx.compose.material.icons.rounded.Description
 import androidx.compose.material.icons.rounded.Folder
 import androidx.compose.material.icons.rounded.Image
-import androidx.compose.material.icons.rounded.InsertDriveFile
+import xin.dshaa.ui.design.glass.Candy
+import xin.dshaa.ui.design.glass.RoundedRectangle
+import xin.dshaa.ui.design.glass.flatWash
+import xin.dshaa.ui.design.glass.pressable
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
@@ -212,26 +216,40 @@ private data class WorkspaceEntry(
 private fun WorkspaceRow(entry: WorkspaceEntry, onClick: () -> Unit) {
     val file = entry.file
     val c = DshTheme2.colors
+    val accent = when {
+        entry.isDirectory -> Candy.Sky
+        isImage(file) -> Candy.Grape
+        isText(file) -> Candy.Mint
+        else -> c.sub
+    }
     Row(
         Modifier
             .fillMaxWidth()
-            .clip(RoundedCornerShape(10.dp))
-            .clickable(onClick = onClick)
-            .padding(horizontal = 10.dp, vertical = 9.dp),
+            .flatWash(RoundedRectangle(16.dp))
+            .pressable(onClick, pressedScale = 0.98f)
+            .padding(horizontal = 12.dp, vertical = 10.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        Icon(
-            when {
-                entry.isDirectory -> Icons.Rounded.Folder
-                isImage(file) -> Icons.Rounded.Image
-                isText(file) -> Icons.Rounded.Description
-                else -> Icons.Rounded.InsertDriveFile
-            },
-            contentDescription = null,
-            tint = if (entry.isDirectory) c.brand else c.sub,
-            modifier = Modifier.size(22.dp),
-        )
-        Spacer(Modifier.width(10.dp))
+        Box(
+            Modifier
+                .size(36.dp)
+                .clip(RoundedRectangle(11.dp))
+                .background(accent.copy(alpha = if (c.isDark) 0.22f else 0.13f)),
+            contentAlignment = Alignment.Center,
+        ) {
+            Icon(
+                when {
+                    entry.isDirectory -> Icons.Rounded.Folder
+                    isImage(file) -> Icons.Rounded.Image
+                    isText(file) -> Icons.Rounded.Description
+                    else -> Icons.AutoMirrored.Rounded.InsertDriveFile
+                },
+                contentDescription = null,
+                tint = accent,
+                modifier = Modifier.size(19.dp),
+            )
+        }
+        Spacer(Modifier.width(12.dp))
         Column(Modifier.weight(1f)) {
             Text(
                 file.name,

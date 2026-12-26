@@ -10,6 +10,7 @@ import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 import kotlinx.serialization.json.put
 import xin.dshaa.core.js.JsHost
+import xin.dshaa.core.js.JsOutcome
 import xin.dshaa.core.js.JsStatus
 import xin.dshaa.core.js.QuickJs
 import xin.dshaa.core.plugins.PluginInvokeResult
@@ -19,12 +20,17 @@ import xin.dshaa.core.plugins.PluginPermissions
 import xin.dshaa.core.plugins.PluginRecord
 import xin.dshaa.core.plugins.PluginSandbox
 import xin.dshaa.core.plugins.PluginSchema
+import xin.dshaa.core.plugins.TransformedModule
 import xin.dshaa.core.protocol.ApiTool
 import xin.dshaa.core.tools.DshTool
 import xin.dshaa.core.tools.ToolContext
 import xin.dshaa.core.tools.ToolResult
 import java.io.File
 import java.util.concurrent.Executors
+import java.util.concurrent.LinkedBlockingQueue
+import java.util.concurrent.ScheduledExecutorService
+import java.util.concurrent.ThreadPoolExecutor
+import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicReference
 
 /**
@@ -52,7 +58,62 @@ class PluginToolRuntime(
     private val notifier: (title: String, body: String) -> Unit = { _, _ -> },
     /** M67：设备/无障碍/截图等 app 侧能力；null = 不提供（单测/试运行）。 */
     private val hostBridge: xin.dshaa.core.plugins.PluginHostBridge? = null,
+    /**
+     * 若插件已有常驻 QuickJS 运行时，优先走常驻 dispatch（复用同一份闭包与内存状态，零冷启动）；
+     * 返回 null 或 UNHANDLED 时自动回落到隔离单次 QuickJS 执行。
+     */
+    private val residentDispatch: ((pluginId: String, method: String, payloadJson: String, timeoutMs: Long) -> JsOutcome?)? = null,
 ) {
+
+    /** 解析结果缓存：(entryPath, lastModified, length) → TransformedModule，避免每次调用重读重编译。 */
+    private data class ModuleCacheKey(val path: String, val mtime: Long, val size: Long)
+
+    private val moduleCache = object : LinkedHashMap<ModuleCacheKey, TransformedModule>(32, 0.75f, true) {
+        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<ModuleCacheKey, TransformedModule>?): Boolean =
+            size > 32
+    }
+
+    private fun loadTransformedModule(entry: File): Result<TransformedModule> {
+        val key = ModuleCacheKey(entry.absolutePath, entry.lastModified(), entry.length())
+        synchronized(moduleCache) {
+            moduleCache[key]?.let { return Result.success(it) }
+        }
+        val source = runCatching { entry.readText(Charsets.UTF_8) }
+            .getOrElse { return Result.failure(IllegalStateException("Cannot read plugin entry file: ${it.message}", it)) }
+        val module = runCatching { PluginModule.transform(source) }
+            .getOrElse { return Result.failure(IllegalStateException("Failed to parse plugin module: ${it.message}", it)) }
+        synchronized(moduleCache) { moduleCache[key] = module }
+        return Result.success(module)
+    }
+
+    /** 尝试经由常驻运行时直接执行工具/命令；未常驻或返回 UNHANDLED 则返回 null 走冷启回落。 */
+    private fun tryResidentInvoke(
+        pluginId: String,
+        method: String,
+        payloadJson: String,
+        timeoutMs: Long,
+    ): PluginInvokeResult? {
+        val dispatcher = residentDispatch ?: return null
+        val outcome = dispatcher(pluginId, method, payloadJson, timeoutMs.coerceAtLeast(1_000)) ?: return null
+        return when (outcome.status) {
+            JsStatus.COMPLETED -> {
+                val raw = outcome.valueJson ?: return null
+                val obj = runCatching { Json.parseToJsonElement(raw).jsonObject }.getOrNull()
+                if (obj?.get("code")?.let { runCatching { it.jsonPrimitive.content }.getOrNull() } == "UNHANDLED") {
+                    return null
+                }
+                PluginModule.parseInvoke(raw)
+            }
+            JsStatus.INTERRUPTED -> PluginInvokeResult(
+                false,
+                error = "Plugin execution timed out (>${timeoutMs}ms) or was interrupted",
+            )
+            JsStatus.ERROR -> PluginInvokeResult(
+                false,
+                error = "Plugin execution failed: ${outcome.error ?: "QuickJS error"}",
+            )
+        }
+    }
 
     /** 一个已接入对话的插件工具。 */
     data class Binding(
@@ -157,9 +218,16 @@ class PluginToolRuntime(
         return File(File(base, "plugin-data"), pluginDir.name)
     }
 
-    /** 跑一次插件工具。任何异常都归一成 [PluginInvokeResult]，不让插件把整轮对话弄崩。 */
-    private fun run(binding: Binding, argsJson: String, timeoutMs: Long): PluginInvokeResult =
-        runWithScript(binding, timeoutMs) { module ->
+    /** 跑一次插件工具。优先走常驻运行时共享闭包状态；未常驻则回落到隔离单次 QuickJS。 */
+    private fun run(binding: Binding, argsJson: String, timeoutMs: Long): PluginInvokeResult {
+        val argsEl = runCatching { Json.parseToJsonElement(argsJson) }.getOrDefault(JsonObject(emptyMap()))
+        val payload = buildJsonObject {
+            put("name", binding.toolName)
+            put("args", argsEl)
+            put("cwd", binding.workspace.absolutePath)
+        }.toString()
+        tryResidentInvoke(binding.pluginId, "tool.invoke", payload, timeoutMs)?.let { return it }
+        return runWithScript(binding, timeoutMs) { module ->
             PluginModule.invokeScript(
                 module,
                 binding.toolName,
@@ -171,9 +239,10 @@ class PluginToolRuntime(
                 entryPath = binding.entryRelPath,
             )
         }
+    }
 
     /**
-     * 跑一次插件斜杠命令（M57 第二批）：与工具共用 QuickJS/沙箱/超时，只是脚本入口不同。
+     * 跑一次插件斜杠命令（M57 第二批）：优先走常驻运行时，未常驻则共用 QuickJS/沙箱/超时。
      * 命令不进模型轮次，结果由调用方用 command notice 显示。
      */
     fun invokeCommand(
@@ -183,6 +252,12 @@ class PluginToolRuntime(
         workspace: File,
         timeoutMs: Long = 30_000,
     ): PluginInvokeResult {
+        val cmdPayload = buildJsonObject {
+            put("name", commandName)
+            put("rawInput", rawInput)
+            put("cwd", workspace.absolutePath)
+        }.toString()
+        tryResidentInvoke(record.id, "command.invoke", cmdPayload, timeoutMs)?.let { return it }
         val pluginDir = File(record.path)
         val entry = File(pluginDir, record.main)
         if (!entry.isFile) return PluginInvokeResult(false, error = "Plugin entry file is missing: ${record.main}")
@@ -220,12 +295,10 @@ class PluginToolRuntime(
     private fun runWithScript(
         binding: Binding,
         timeoutMs: Long,
-        scriptFor: (xin.dshaa.core.plugins.TransformedModule) -> String,
+        scriptFor: (TransformedModule) -> String,
     ): PluginInvokeResult {
-        val source = runCatching { binding.entry.readText(Charsets.UTF_8) }
-            .getOrElse { return PluginInvokeResult(false, error = "Cannot read plugin entry file: ${it.message}") }
-        val module = runCatching { PluginModule.transform(source) }
-            .getOrElse { return PluginInvokeResult(false, error = "Failed to parse plugin module: ${it.message}") }
+        val module = loadTransformedModule(binding.entry)
+            .getOrElse { return PluginInvokeResult(false, error = it.message ?: "Failed to load plugin module") }
         val sandbox = PluginSandbox(
             pluginId = binding.pluginId,
             workspace = binding.workspace,
@@ -238,11 +311,8 @@ class PluginToolRuntime(
         val script = runCatching { scriptFor(module) }
             .getOrElse { return PluginInvokeResult(false, error = "Failed to generate plugin invocation script: ${it.message}") }
 
-        // 异步宿主能力（net.fetch / shell.exec 的异步形态）在别的线程跑，完成后回灌 QuickJS。
-        val hostExecutor = Executors.newCachedThreadPool { runnable ->
-            Thread(runnable, "plugin-host-${binding.pluginId}").apply { isDaemon = true }
-        }
         val jsRef = AtomicReference<QuickJs?>(null)
+        val callClosed = java.util.concurrent.atomic.AtomicBoolean(false)
         // M83：插件工具在 apply 里写 ctx.inject 时要拿到同一份服务快照（不用每次重建）。
         val serviceHost = xin.dshaa.core.plugins.PluginServiceHost(initial = binding.services)
         val js = runCatching {
@@ -271,40 +341,44 @@ class PluginToolRuntime(
                 }
 
                 override fun callAsync(method: String, payloadJson: String, callId: Int) {
-                    hostExecutor.execute {
-                        val reply = sandbox.call(method, payloadJson)
-                        val payload = if (reply.ok) {
-                            reply.payloadJson
-                        } else {
-                            buildJsonObject {
-                                put("message", reply.error ?: "宿主拒绝")
-                                put("code", reply.code ?: "PLUGIN_HOST_ERROR")
-                                put("fatal", true)
-                            }.toString()
+                    if (callClosed.get()) return
+                    try {
+                        sharedHostExecutor.execute {
+                            if (callClosed.get()) return@execute
+                            val reply = sandbox.call(method, payloadJson)
+                            if (callClosed.get()) return@execute
+                            val payload = if (reply.ok) {
+                                reply.payloadJson
+                            } else {
+                                buildJsonObject {
+                                    put("message", reply.error ?: "宿主拒绝")
+                                    put("code", reply.code ?: "PLUGIN_HOST_ERROR")
+                                    put("fatal", true)
+                                }.toString()
+                            }
+                            jsRef.get()?.complete(callId, reply.ok, payload)
                         }
-                        jsRef.get()?.complete(callId, reply.ok, payload)
+                    } catch (_: java.util.concurrent.RejectedExecutionException) {
+                        val payload = buildJsonObject {
+                            put("message", "插件宿主并发队列已满")
+                            put("code", "HOST_BUSY")
+                            put("fatal", true)
+                        }.toString()
+                        jsRef.get()?.complete(callId, false, payload)
                     }
                 }
             })
         }.getOrElse {
-            hostExecutor.shutdownNow()
             return PluginInvokeResult(false, error = "QuickJS is unavailable (this ABI may not be included): ${it.message}")
         }
         jsRef.set(js)
 
-        // 插件里写了 while(true) 也不能把对话线程焊死：到点中断脚本。
-        val watchdog = Thread {
-            try {
-                Thread.sleep(timeoutMs.coerceAtLeast(1_000))
-                js.interrupt()
-            } catch (_: InterruptedException) {
-                // 正常收尾
-            }
-        }.apply {
-            name = "plugin-tool-watchdog"
-            isDaemon = true
-            start()
-        }
+        // 共享定时器看门狗：避免每次工具调用都新建线程和线程池。
+        val watchdogFuture = sharedWatchdog.schedule(
+            { runCatching { js.interrupt() } },
+            timeoutMs.coerceAtLeast(1_000),
+            TimeUnit.MILLISECONDS,
+        )
 
         return try {
             val outcome = js.evaluate(script, binding.entry.name)
@@ -331,8 +405,8 @@ class PluginToolRuntime(
         } catch (t: Throwable) {
             PluginInvokeResult(false, error = "Plugin execution crashed: ${t.message ?: t.javaClass.simpleName}")
         } finally {
-            watchdog.interrupt()
-            hostExecutor.shutdownNow()
+            callClosed.set(true)
+            watchdogFuture.cancel(false)
             runCatching { js.close() }
         }
     }
@@ -366,5 +440,18 @@ class PluginToolRuntime(
 
     private companion object {
         const val TAG = "DshPlugin"
+
+        val sharedHostExecutor: ThreadPoolExecutor = ThreadPoolExecutor(
+            2,
+            8,
+            60L,
+            TimeUnit.SECONDS,
+            LinkedBlockingQueue(128),
+            { runnable -> Thread(runnable, "plugin-tool-host").apply { isDaemon = true } },
+        ).apply { allowCoreThreadTimeOut(true) }
+
+        val sharedWatchdog: ScheduledExecutorService = Executors.newSingleThreadScheduledExecutor { runnable ->
+            Thread(runnable, "plugin-tool-watchdog").apply { isDaemon = true }
+        }
     }
 }

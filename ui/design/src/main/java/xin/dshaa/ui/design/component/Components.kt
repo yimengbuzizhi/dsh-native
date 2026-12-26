@@ -34,6 +34,9 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
+import xin.dshaa.ui.design.glass.GlassChip
+import xin.dshaa.ui.design.glass.RoundedRectangle
+import xin.dshaa.ui.design.glass.clear
 import xin.dshaa.ui.design.theme.DshTheme2
 import xin.dshaa.ui.design.theme.LiquidLevel
 import xin.dshaa.ui.design.theme.LiquidRadius
@@ -226,7 +229,7 @@ fun ListRow(
     }
 }
 
-/** 胶囊 chip：玻璃底，选中时换成品牌色玻璃。 */
+/** 胶囊 chip：Artefact 液态玻璃胶囊，选中时亮起品牌色。 */
 @Composable
 fun DshChip(
     text: String,
@@ -235,6 +238,25 @@ fun DshChip(
     onClick: (() -> Unit)? = null,
 ) {
     val c = DshTheme2.colors
+    if (onClick != null && DshTheme2.liquidEnabled) {
+        GlassChip(
+            onClick = onClick,
+            modifier = modifier,
+            height = 34.dp,
+            surface = if (selected) c.brand.copy(alpha = 0.85f) else clear.glass,
+            ink = if (selected) Color.White else c.text,
+            contentPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = 13.dp),
+            bloom = false,
+        ) {
+            Text(
+                text,
+                style = MaterialTheme.typography.labelMedium,
+                fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
+                color = if (selected) Color.White else c.text,
+            )
+        }
+        return
+    }
     GlassSurface(
         modifier = modifier,
         shape = RoundedCornerShape(LiquidRadius.pill),

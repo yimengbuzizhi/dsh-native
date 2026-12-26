@@ -24,7 +24,7 @@ object PluginReload {
         val requested = PluginPermissions.parseAll(manifest.permissions)
         val grants = PluginPermissions.sanitizeGrants(
             requested,
-            (record.grantedPermissions + PluginPermissions.autoGrants(requested)).toList(),
+            (record.grantedPermissions + PluginPermissions.autoGrantsForManifest(manifest)).toList(),
         )
         return record.copy(
             name = manifest.name,
@@ -71,6 +71,7 @@ object PluginReload {
             missingServices = run.missingServices,
             effects = run.effects,
             subscriptions = run.subscriptions,
+            webRoutes = run.webRoutes,
         )
     }
 }

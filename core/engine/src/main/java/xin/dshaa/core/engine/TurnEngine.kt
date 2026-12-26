@@ -1282,7 +1282,7 @@ class TurnEngine(private val deps: EngineDeps) {
         context: RequestContext,
         event: LlmEvent,
     ): LlmEvent {
-        if (chain.isEmpty) return event
+        if (chain.isEmpty || !chain.hasStreamTransform) return event
         val delta = when (event) {
             is LlmEvent.TextDelta -> StreamDelta(event.index, event.text, reasoning = false)
             is LlmEvent.ThinkingDelta -> StreamDelta(event.index, event.text, reasoning = true)
@@ -1582,17 +1582,27 @@ class TurnEngine(private val deps: EngineDeps) {
                 result += message
                 continue
             }
-            if (session.events.none { it.seq == seq && it.type == "tool/result" }) {
-                deps.log("$tag: prune seq=$seq skipped (tool/result event missing)")
+            val originalEvent = session.events.lastOrNull { it.seq == seq && it.type == "tool/result" }
+            val originalMessage = runCatching { originalEvent?.data?.jsonObject?.get("message")?.jsonObject }.getOrNull()
+            if (originalEvent == null || originalMessage == null) {
+                deps.log("$tag: prune seq=$seq skipped (tool/result event missing or malformed)")
                 result += message
                 continue
             }
             val charsBefore = Compaction.measurePruneChars(message.content)
             val charsAfter = Compaction.measurePruneChars(content)
             val shadowedTokens = Compaction.estimateMessageTokens(message)
-            val pruneSeq = withContext(Dispatchers.IO) { session.appendCompactionPrune(seq, shadowedTokens) }
-            val replacementSeq = withContext(Dispatchers.IO) { session.appendToolResultPruned(seq, content) }
-            if (replacementSeq == null) {
+            val committed = runCatching {
+                val pruneSeq = withContext(Dispatchers.IO) { session.appendCompactionPrune(seq, shadowedTokens) }
+                val replacementSeq = withContext(Dispatchers.IO) { session.appendToolResultPruned(seq, content) }
+                pruneSeq to replacementSeq
+            }.getOrElse { err ->
+                deps.log("$tag: prune seq=$seq failed (${err.message}); keeping original content")
+                null
+            }
+            val pruneSeq = committed?.first
+            val replacementSeq = committed?.second
+            if (pruneSeq == null || replacementSeq == null) {
                 deps.log("$tag: prune seq=$seq replacement failed; keeping the original content")
                 result += message
                 continue
@@ -1729,32 +1739,48 @@ class TurnEngine(private val deps: EngineDeps) {
             deps.log("$tag: surface changed during summary")
             return false
         }
-        val summarySeq = withContext(Dispatchers.IO) {
-            session.appendCompactionSummary(
-                compactionId = compactionId,
-                sourceCommandId = null,
-                summary = summary.text,
-                rawOutput = summary.rawOutput,
-                shadowedRange = shadowedSeqs.first()..shadowedSeqs.last(),
-                shadowedSeqs = shadowedSeqs,
-                shadowedTokenCount = shadowedTokens,
-                provider = deps.providerLabel(),
-                model = config.model,
-                maxTokens = summary.maxTokens,
-                usage = summary.usage,
-            )
+        val checkpointSeq = try {
+            val summarySeq = withContext(Dispatchers.IO) {
+                session.appendCompactionSummary(
+                    compactionId = compactionId,
+                    sourceCommandId = null,
+                    summary = summary.text,
+                    rawOutput = summary.rawOutput,
+                    shadowedRange = shadowedSeqs.first()..shadowedSeqs.last(),
+                    shadowedSeqs = shadowedSeqs,
+                    shadowedTokenCount = shadowedTokens,
+                    provider = deps.providerLabel(),
+                    model = config.model,
+                    maxTokens = summary.maxTokens,
+                    usage = summary.usage,
+                )
+            }
+            val cpSeq = withContext(Dispatchers.IO) {
+                session.appendCompactionCheckpoint(
+                    compactionId = compactionId,
+                    sourceCommandId = null,
+                    texts = framed,
+                    startSeq = shadowedSeqs.first(),
+                    endSeq = shadowedSeqs.last(),
+                    sourceEventSeqs = listOf(startSeq, summarySeq) + shadowedSeqs,
+                )
+            }
+            withContext(Dispatchers.IO) { session.appendCompactionEnd(compactionId, null, turn = turn) }
+            cpSeq
+        } catch (e: CancellationException) {
+            withContext(NonCancellable + Dispatchers.IO) {
+                runCatching { session.appendCompactionEnd(compactionId, null, Compaction.CANCELLED_TEXT, turn) }
+            }
+            throw e
+        } catch (e: Exception) {
+            val text = e.message ?: e.toString()
+            withContext(NonCancellable + Dispatchers.IO) {
+                runCatching { session.appendCompactionEnd(compactionId, null, text, turn) }
+            }
+            ui.setStatus(null)
+            deps.log("$tag: commit failed ${text.take(120)}")
+            return false
         }
-        val checkpointSeq = withContext(Dispatchers.IO) {
-            session.appendCompactionCheckpoint(
-                compactionId = compactionId,
-                sourceCommandId = null,
-                texts = framed,
-                startSeq = shadowedSeqs.first(),
-                endSeq = shadowedSeqs.last(),
-                sourceEventSeqs = listOf(startSeq, summarySeq) + shadowedSeqs,
-            )
-        }
-        withContext(Dispatchers.IO) { session.appendCompactionEnd(compactionId, null, turn = turn) }
         val checkpoint = ChatMessage(
             id = deps.newId(),
             role = MessageRole.USER,
@@ -1813,14 +1839,6 @@ class TurnEngine(private val deps: EngineDeps) {
             }
             i += 2
         }
-    }
-
-    /** 这条调用的 tool_result 是否已经落在会话里（取消收尾去重）。 */
-    private fun SessionSession.hasToolResult(callId: String): Boolean = events.any { event ->
-        if (event.type != "tool/result") return@any false
-        val message = runCatching { event.data?.jsonObject?.get("message")?.jsonObject }.getOrNull()
-            ?: return@any false
-        runCatching { message["toolCallId"]?.jsonPrimitive?.content }.getOrNull() == callId
     }
 
     /** 会话消息 → 请求 messages（请求体与摘要请求共用；不含运行时上下文抬头）。 */

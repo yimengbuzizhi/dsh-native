@@ -4,12 +4,12 @@ import xin.dshaa.ui.shellapi.NativeShell
 import xin.dshaa.ui.shellapi.NativeShells
 import xin.dshaa.ui.shellapi.ShellPage
 import androidx.compose.animation.AnimatedContent
-import androidx.compose.animation.ExitTransition
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.animateFloatAsState
-import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
 import androidx.compose.animation.slideInHorizontally
+import androidx.compose.animation.slideOutHorizontally
 import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
@@ -17,8 +17,6 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.width
 import androidx.compose.material3.DrawerValue
 import androidx.compose.material3.ModalNavigationDrawer
@@ -37,13 +35,13 @@ import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.clearAndSetSemantics
-import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.util.lerp
 import androidx.compose.ui.zIndex
 import kotlinx.coroutines.launch
-import kotlin.math.roundToInt
 import xin.dshaa.ui.shellapi.BuiltinPageIds
 import xin.dshaa.nativeapp.ui.shell.DshDrawer
+import xin.dshaa.nativeapp.ui.shell.slots.LocalClientPluginSlot
 import xin.dshaa.nativeapp.ui.shell.slots.LocalSlotHasMessages
 import xin.dshaa.nativeapp.ui.shell.slots.LocalSlotRegistry
 import xin.dshaa.nativeapp.ui.shell.slots.SlotOverlay
@@ -55,12 +53,14 @@ import xin.dshaa.nativeapp.ui.shell.native.pages.NativeNav
 import xin.dshaa.nativeapp.ui.shell.native.pages.NativePageDispatch
 import xin.dshaa.nativeapp.ui.shell.native.pages.NativePages
 import xin.dshaa.ui.design.theme.DshTheme2
-import xin.dshaa.ui.design.theme.LiquidLevel
 import xin.dshaa.ui.design.component.GlassDivider
-import xin.dshaa.ui.design.component.LiquidBackdrop
-import xin.dshaa.ui.design.component.liquidGlass
-import xin.dshaa.ui.design.theme.LiquidRadius
-import androidx.compose.ui.graphics.RectangleShape
+import xin.dshaa.ui.design.glass.Aurora
+import xin.dshaa.ui.design.glass.AuroraMood
+import xin.dshaa.ui.design.glass.AuroraMoods
+import xin.dshaa.ui.design.glass.Fluid
+import xin.dshaa.ui.design.glass.GlassStage
+import xin.dshaa.ui.design.glass.RoundedRectangle
+import xin.dshaa.ui.design.glass.wash
 
 @Composable
 private fun NativeShellContent(vm: NativeShellHost, hostUi: NativeShellHostUi) {
@@ -425,30 +425,22 @@ private fun NativeShellContent(vm: NativeShellHost, hostUi: NativeShellHostUi) {
             )
     }
 
-    /**
-     * 页面级背景：每个页面自己铺一层不透明「墙」。
-     *
-     * 为什么必须有：设置首页在打开二级页时是**保活组合**的（见上面的 M88 注释），二级页如果
-     * 是透明的，就会看到下面那一页的所有文字一层层叠上来（用户 2026-11-19 截图：标题/行文字
-     * 全部重影）。AnimatedContent 换页时旧页也会留到动画结束，同理。
-     *
-     * docs/187 §4.2：液态玻璃壳铺 `LiquidBackdrop`（水族箱墙面），原生壳铺 0.3.5 的实底色。
-     */
-    val PageBackdrop: @Composable (@Composable () -> Unit) -> Unit = { inner ->
-        if (DshTheme2.liquidEnabled) {
-            LiquidBackdrop(Modifier.fillMaxSize(), animated = false, withSheen = false) { inner() }
-        } else {
-            Box(Modifier.fillMaxSize().background(DshTheme2.colors.background)) { inner() }
+    // 页面对应的极光壁纸光斑构图：切页时 900ms 流体漂移，每个板块有独立视觉呼吸感。
+    val auroraMood: AuroraMood = when (screenName) {
+        null -> AuroraMoods.Chat
+        BuiltinPageIds.Plugins, BuiltinPageIds.Packages -> AuroraMoods.Plugins
+        BuiltinPageIds.Settings -> when (subScreenName) {
+            BuiltinPageIds.Appearance -> AuroraMoods.Welcome
+            else -> AuroraMoods.Settings
         }
+        BuiltinPageIds.Sessions, BuiltinPageIds.Workspace -> AuroraMoods.Sessions
+        BuiltinPageIds.Memory -> AuroraMoods.Memory
+        else -> AuroraMoods.Tools
     }
 
-    // 屏幕主体：宽屏时和常驻抽屉并排，窄屏时铺满
+    // 屏幕主体：全页面透明浮于 GlassStage 的实时 Aurora 壁纸之上，由 Fluid UIKit 曲线驱动丝滑转场。
     val body: @Composable () -> Unit = {
         Box(Modifier.fillMaxSize()) {
-            // M79：所有一级页/二级页共用一套转场（用户 2026-11-12：进二级页、退出都没有动画）。
-            // H4 候选 A（docs/182 §H4）：新页 160ms 淡入 + 1/8 屏轻位移，旧页不动画，去掉 SizeTransform。
-            // 外层 target 改成一/二级**页面**（二级页的 sub 交给内层）：从设置进二级页时设置首页
-            // 留在下面继续组合（候选 E），返回设置不再重新组合整页——真机实测那一帧要 150–300ms。
             AnimatedContent(
                 targetState = screenName,
                 transitionSpec = {
@@ -456,34 +448,26 @@ private fun NativeShellContent(vm: NativeShellHost, hostUi: NativeShellHostUi) {
                     val to = if (targetState == null) 0 else 1
                     val forward = if (from == to) navForward else to > from
                     val dir = if (forward) 1 else -1
-                    (
-                        fadeIn(animationSpec = tween(160)) +
-                            slideInHorizontally(animationSpec = tween(160)) { full -> dir * full / 8 }
-                        ) togetherWith ExitTransition.None
+                    val moveSpec = if (forward) {
+                        Fluid.push<androidx.compose.ui.unit.IntOffset>()
+                    } else {
+                        Fluid.pop<androidx.compose.ui.unit.IntOffset>()
+                    }
+                    val enter = fadeIn(Fluid.fade()) + slideInHorizontally(moveSpec) { full -> dir * full / 7 }
+                    val exit = fadeOut(Fluid.fade()) + slideOutHorizontally(Fluid.pop()) { full -> -dir * full / 12 }
+                    enter togetherWith exit
                 },
                 label = "dsh-screen",
             ) { page ->
-                PageBackdrop {
                 if (page == BuiltinPageIds.Settings) {
                     Box(Modifier.fillMaxSize()) {
-                        // 设置首页：在设置栈里一直保留组合（含二级页打开时），返回时不再重新
-                        // 组合整页；聊天直进二级页（retain=false）不组合首页，返回聊天时也不多组合。
-                        if (retainSettingsHome ||
-                            (subScreenName == null && screenName == BuiltinPageIds.Settings)
-                        ) {
-                            NativePageDispatch(vm, BuiltinPageIds.Settings, null, nav, hostUi)
-                        }
-                        // 二级页单独一层：首次打开组合；关闭后保留组合（alpha=0、zIndex 沉到首页后面），
-                        // 再进同一页直接显示，不再付整页组合的 150–300ms。
-                        // M88-F（docs/183 §6）：保留组合不变，只给这一层补位移 + alpha——
-                        // 进入 +1/10 屏宽→0 / 180ms，退出反向 140ms，同级切换 6% / 160ms。
                         val subVisible = subScreenName != null
                         var prevSub by remember { mutableStateOf<String?>(null) }
                         val subShift = remember { Animatable(0f) }
                         val subContentAlpha = remember { Animatable(1f) }
                         val subAlphaState = animateFloatAsState(
                             targetValue = if (subVisible) 1f else 0f,
-                            animationSpec = tween(SubpageShift.durationMs(prevSub, subScreenName)),
+                            animationSpec = if (subVisible) Fluid.push() else Fluid.pop(),
                             label = "dsh-sub-alpha",
                         )
                         val screenWidthPx = with(LocalDensity.current) {
@@ -495,25 +479,45 @@ private fun NativeShellContent(vm: NativeShellHost, hostUi: NativeShellHostUi) {
                             prevSub = to
                             val dir = SubpageShift.dir(from, to)
                             val fraction = SubpageShift.fraction(from, to)
-                            val ms = SubpageShift.durationMs(from, to)
                             when {
                                 dir > 0 -> {
                                     subShift.snapTo(fraction)
                                     if (from != null) {
-                                        // 同级切换：6% 位移 + 一次短淡入（不是硬切）。
                                         launch {
-                                            subContentAlpha.snapTo(0.4f)
-                                            subContentAlpha.animateTo(1f, tween(ms))
+                                            subContentAlpha.snapTo(0.45f)
+                                            subContentAlpha.animateTo(1f, Fluid.quick())
                                         }
                                     } else {
                                         subContentAlpha.snapTo(1f)
                                     }
-                                    subShift.animateTo(0f, tween(ms))
+                                    subShift.animateTo(0f, Fluid.push())
                                 }
-                                // 退出：与进入反向滑回右侧（位移取正值），同时 alpha 140ms 淡出。
-                                dir < 0 -> subShift.animateTo(fraction, tween(ms))
+                                dir < 0 -> subShift.animateTo(fraction, Fluid.pop())
                             }
                         }
+
+                        // 设置首页：二级页压入时平滑退后缩放并淡出，既保活组合又彻底杜绝双层透明文字重影。
+                        if (retainSettingsHome ||
+                            (subScreenName == null && screenName == BuiltinPageIds.Settings)
+                        ) {
+                            val homeAlpha = (1f - subAlphaState.value * 1.15f).coerceIn(0f, 1f)
+                            Box(
+                                Modifier
+                                    .fillMaxSize()
+                                    .graphicsLayer {
+                                        val p = subAlphaState.value
+                                        val s = lerp(1f, 0.96f, p)
+                                        scaleX = s
+                                        scaleY = s
+                                        translationX = -p * screenWidthPx * 0.05f
+                                        alpha = homeAlpha
+                                    }
+                                    .then(if (subVisible) Modifier.clearAndSetSemantics {} else Modifier),
+                            ) {
+                                NativePageDispatch(vm, BuiltinPageIds.Settings, null, nav, hostUi)
+                            }
+                        }
+
                         val shownSub = subScreenName ?: lastSub
                         if (shownSub != null && (subVisible || retainSettingsHome)) {
                             val subActive by remember(subVisible) {
@@ -535,117 +539,103 @@ private fun NativeShellContent(vm: NativeShellHost, hostUi: NativeShellHostUi) {
                                         },
                                     ),
                             ) {
-                                PageBackdrop { NativePageDispatch(vm, BuiltinPageIds.Settings, shownSub, nav, hostUi) }
+                                NativePageDispatch(vm, BuiltinPageIds.Settings, shownSub, nav, hostUi)
                             }
                         }
                     }
                 } else {
-                    // M85-C2：页面内容由壳自己的 dispatch 画（标题/图标/层级都在 `NativePages`）
                     NativePageDispatch(vm, page, null, nav, hostUi)
-                }
                 }
             }
         }
     }
 
-    // M87-D：用 derivedStateOf 隔离布尔值翻转，避免流式输出每 33ms 触发整壳与抽屉 30Hz 重组。
     val hasSlotMessages by remember(conversation.state) {
         androidx.compose.runtime.derivedStateOf { conversation.state?.messages?.isNotEmpty() == true }
     }
-    // docs/187 §4.2：液态玻璃壳整棵铺在「水族箱」背景上（页面内容透出它）；
-    // 原生壳铺 0.3.5 的实底 `background`，页面里的透明背景就落到这层上。
-    val ShellBackdrop: @Composable (@Composable () -> Unit) -> Unit = { inner ->
-        if (DshTheme2.liquidEnabled) {
-            LiquidBackdrop(Modifier.fillMaxSize(), animated = false, withSheen = false) { inner() }
-        } else {
-            Box(Modifier.fillMaxSize().background(DshTheme2.colors.background)) { inner() }
-        }
-    }
-    ShellBackdrop {
-        CompositionLocalProvider(
-            LocalSlotRegistry provides vm.slotRegistry,
-            LocalSlotHasMessages provides hasSlotMessages,
-        ) {
-            if (wideLayout) {
-                // M83：宽屏不再用 Material 的 PermanentNavigationDrawer。它内部会再套一层
-                // PermanentDrawerSheet（默认容器色 surfaceContainerLow ≈ #FAFAFA、带圆角），
-                // 深色主题下侧边栏右上/右下角会露出两块白色缺口（用户：「四角/边缘有白色空白」）。
-                // 这里用普通 Row 拼常驻侧边栏：左侧一整块竖玻璃，右边一条发丝分隔线。
-                Row(Modifier.fillMaxSize()) {
-                    Box(
-                        Modifier
-                            .width(304.dp)
-                            .fillMaxHeight()
-                            .padding(start = 12.dp, end = 12.dp, top = 6.dp).liquidGlass(shape = RoundedCornerShape(LiquidRadius.xl), level = LiquidLevel.Panel),
-                    ) { drawerContent(true) }
-                    GlassDivider(Modifier.fillMaxHeight(), horizontal = false)
-                    Box(Modifier.weight(1f).fillMaxHeight()) { body() }
+    CompositionLocalProvider(
+        LocalSlotRegistry provides vm.slotRegistry,
+        LocalClientPluginSlot provides { slotFilter -> hostUi.ClientPluginSlot(slotFilter) },
+        LocalSlotHasMessages provides hasSlotMessages,
+    ) {
+        GlassStage(
+            wallpaper = {
+                if (DshTheme2.liquidEnabled) {
+                    Aurora(auroraMood)
+                } else {
+                    Box(Modifier.fillMaxSize().background(DshTheme2.colors.background))
                 }
-            } else {
-                androidx.compose.material3.ModalNavigationDrawer(
-                    drawerState = drawerState,
-                    // 0.3.4（用户第 2 条）：侧边栏手势只在聊天页与设置首页生效；二级页/其它一级页不认边缘滑动。
-                    // 宽屏常驻抽屉不走这里，不受影响。
-                    gesturesEnabled = subScreenName == null &&
-                        (screenName == null || screenName == BuiltinPageIds.Settings),
-                    drawerContent = {
-                        // Warm recreation in this host can leave the initial sheet at x=0 even
-                        // with a correct closed offset. Keep measuring for anchors, but do not
-                        // place fully closed content (including its semantics and touch targets).
-                        androidx.compose.ui.layout.Layout(content = { drawerContent(false) }) { measurables, constraints ->
-                            val sheets = measurables.map { it.measure(constraints.copy(minWidth = 0, minHeight = 0)) }
-                            val width = sheets.maxOfOrNull { it.width } ?: 0
-                            val height = sheets.maxOfOrNull { it.height } ?: 0
-                            layout(width, height) {
-                                val offset = drawerState.currentOffset
-                                if (drawerState.isOpen || (!offset.isNaN() && offset > -width.toFloat())) {
-                                    sheets.forEach { it.placeRelative(0, 0) }
+            },
+            screens = {
+                if (wideLayout) {
+                    Row(Modifier.fillMaxSize()) {
+                        Box(
+                            Modifier
+                                .width(308.dp)
+                                .fillMaxHeight()
+                                .padding(start = 10.dp, end = 6.dp, top = 8.dp, bottom = 8.dp)
+                                .wash(shape = RoundedRectangle(28.dp)),
+                        ) { drawerContent(true) }
+                        GlassDivider(Modifier.fillMaxHeight(), horizontal = false)
+                        Box(Modifier.weight(1f).fillMaxHeight()) { body() }
+                    }
+                } else {
+                    ModalNavigationDrawer(
+                        drawerState = drawerState,
+                        gesturesEnabled = subScreenName == null &&
+                            (screenName == null || screenName == BuiltinPageIds.Settings),
+                        drawerContent = {
+                            androidx.compose.ui.layout.Layout(content = { drawerContent(false) }) { measurables, constraints ->
+                                val sheets = measurables.map { it.measure(constraints.copy(minWidth = 0, minHeight = 0)) }
+                                val width = sheets.maxOfOrNull { it.width } ?: 0
+                                val height = sheets.maxOfOrNull { it.height } ?: 0
+                                layout(width, height) {
+                                    val offset = drawerState.currentOffset
+                                    if (drawerState.isOpen || (!offset.isNaN() && offset > -width.toFloat())) {
+                                        sheets.forEach { it.placeRelative(0, 0) }
+                                    }
                                 }
                             }
-                        }
-                    },
-                ) { body() }
-            }
-            // M87-D：shell.overlay 画在壳最上层（Modal 抽屉 / 常驻侧边栏 / 二级页之上）。
-            // 聊天页底部是输入条：浮层让开约 128dp，别挡住发送/附件；其它页贴右下角。
-            SlotOverlay("shell.overlay", bottomInset = if (screenName == null) 128 else 0)
-            // docs/190-C：Node 启动小卡片画在**任何页面**之上（非模态，不挡其它操作）。
-            NodeBootOverlay(
-                progress = vm.nodeBootProgress,
-                logs = vm.nodeHostLogs,
-                onDismiss = { vm.dismissNodeBoot() },
-                onRetry = { vm.retryNodeBoot() },
-                onStop = { vm.stopNodeBoot() },
-            )
-        }
+                        },
+                    ) { body() }
+                }
+            },
+            chrome = {
+                SlotOverlay("shell.overlay", bottomInset = if (screenName == null) 128 else 0)
+                NodeBootOverlay(
+                    progress = vm.nodeBootProgress,
+                    logs = vm.nodeHostLogs,
+                    onDismiss = { vm.dismissNodeBoot() },
+                    onRetry = { vm.retryNodeBoot() },
+                    onStop = { vm.stopNodeBoot() },
+                )
+            },
+        )
     }
 }
 
-/** 内置 native 壳（`builtin.shell.native`）：把现有 Compose UI 原样包进 `shell/v1`。 */
+/** 内置 native 壳（`builtin.shell.native`）：把现有 Compose UI 纳入 Artefact 四层 `GlassStage`。 */
 object BuiltinNativeShell : NativeShell {
     override val id: String = NativeShells.BUILTIN_ID
     override val label: String = "原生界面"
 
-    /** M85-C2：把壳的 22 页声明交给宿主（只有 id/标题/层级；图标和渲染留在壳里）。 */
     override val pages: List<ShellPage> = NativePages.declarations
 
-    /** M85-C2：调试通道的宽松匹配由壳解释（id/标题/`<id>Screen`）。 */
     override fun findPage(requested: String): ShellPage? = NativePages.find(requested)?.declaration
 
     @Composable
     override fun Root(vm: NativeShellHost, ui: NativeShellHostUi) {
         if (!vm.onboardingDone) {
-            // 引导页背景由壳层背景提供（再多铺一层会让软件渲染直接跪掉）：
-            // 液态玻璃壳铺墙，原生壳铺实底（docs/187 §4.2）。
-            if (DshTheme2.liquidEnabled) {
-                LiquidBackdrop(Modifier.fillMaxSize(), animated = false, withSheen = false) {
-                    Onboarding(onDone = { vm.completeOnboarding() })
-                }
-            } else {
-                Box(Modifier.fillMaxSize().background(DshTheme2.colors.background)) {
-                    Onboarding(onDone = { vm.completeOnboarding() })
-                }
-            }
+            GlassStage(
+                wallpaper = {
+                    if (DshTheme2.liquidEnabled) {
+                        Aurora(AuroraMoods.Welcome)
+                    } else {
+                        Box(Modifier.fillMaxSize().background(DshTheme2.colors.background))
+                    }
+                },
+                screens = { Onboarding(onDone = { vm.completeOnboarding() }) },
+            )
         } else {
             NativeShellContent(vm, ui)
         }

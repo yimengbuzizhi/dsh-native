@@ -11,94 +11,253 @@
     width: 100%;
     height: 100%;
     background: transparent;
-    overflow: hidden;
+    color: var(--dsw-alias-label-primary);
+    font-family: var(--dsw-font-family);
     -webkit-tap-highlight-color: transparent;
+  }
+  body.dsh-floating {
+    overflow: hidden;
     touch-action: none;
   }
-  #ds-root, #ds-slots {
+  body.dsh-inapp, body.dsh-page, body.dsh-fullscreen, body.dsh-sheet {
+    overflow: auto;
+    -webkit-overflow-scrolling: touch;
+  }
+  body.dsh-floating #ds-root, body.dsh-floating #ds-slots {
     position: absolute;
     inset: 0;
   }
   #ds-root { z-index: 1; }
-  #ds-slots { z-index: 2; pointer-events: none; }
-  /* slot 挂载盒（host.js 建的 div[data-slot]）：给插件根一个「视口大小」的定位盒
-     （相对百分比/absolute 都能解析），但盒子自身绝不吃触摸——只有真正渲染出的内容
-     节点接收 pointer-events。否则整屏挂载盒会把悬浮窗/小窗下层 App 的触摸全挡住，
-     且 host.js 的 reportTouchRegion() 会把整屏 rect 报给原生。通用规则，不含插件类名。 */
-  #ds-slots > [data-slot] {
+  #ds-slots { z-index: 2; }
+  body.dsh-floating #ds-slots { pointer-events: none; }
+  body.dsh-floating #ds-slots > [data-slot] {
     position: absolute;
     inset: 0;
     pointer-events: none;
   }
-  #ds-slots > [data-slot] > * {
+  body.dsh-floating #ds-slots > [data-slot] > * {
     pointer-events: auto;
   }
+  body:not(.dsh-floating) #ds-slots > [data-slot] {
+    position: relative;
+    width: 100%;
+    box-sizing: border-box;
+  }
   #ds-status {
-    position: absolute;
-    z-index: 9;
+    position: fixed;
+    z-index: 999;
     left: 8px;
     right: 8px;
     bottom: 8px;
     display: none;
-    padding: 7px 10px;
-    border-radius: 9px;
-    background: rgba(0, 0, 0, .62);
+    padding: 8px 12px;
+    border-radius: 12px;
+    background: rgba(18, 22, 32, .82);
+    backdrop-filter: blur(14px);
+    -webkit-backdrop-filter: blur(14px);
     color: #ffb4b4;
     font: 12px/1.45 -apple-system, "PingFang SC", sans-serif;
     white-space: pre-wrap;
     word-break: break-all;
   }
 </style>
-<!--
-  DSH 插件页通用设计 token 兜底（宿主级，不针对任何插件）。
-
-  为什么需要：上游 client 插件的 CSS 全部写 `var(--dsw-alias-*)` / `var(--ds-ease-*)` 且
-  基本不带 fallback；宿主页此前一个 token 都没定义。按 CSS 规范，无 fallback 的自定义属性
-  缺失 = 该声明在 computed-value 阶段无效：color 回 inherit（页面默认黑）、background /
-  box-shadow / filter 回 none（透明）、border 颜色回 currentColor、animation / transition
-  整条失效。深色容器（#14171C）上就是「黑字 + 透明气泡 + 不动」。
-
-  取值来源：上游 @deepseek-ai/dsh-client-ui-theme 的 base + design_platform CSS（已把
-  --dsw-static-* → --dsw-alias-* 的 var 链解析成最终色值），不是猜的；只补实测被引用的
-  13 个 token（11 颜色 + 2 动效），不替上游猜尺寸/阴影/字体。
-
-  外观选择：` :root ` 放浅色（上游默认外观），系统深色时用 dark 值。本机 uiMode 是浅色但
-  容器 chrome 底色是深色 #14171C，浅色段给出白底气泡 + 深色字，压在深色容器上仍可读；
-  dark 段则与上游深色外观一致。两段都不改尺寸/定位（布局归插件自己的 CSS）。
--->
 <style id="ds-host-theme">
   :root {
-    /* 动效（缺失会让插件关键帧动画/过渡整条失效） */
     --ds-ease-in-out: cubic-bezier(.4, 0, .2, 1);
-    --ds-transition-duration-fast: .1s;
+    --ds-transition-duration-fast: .12s;
+    --dsw-font-family: system-ui, -apple-system, "PingFang SC", "Noto Sans CJK SC", sans-serif;
+    --dsw-font-mono: ui-monospace, "JetBrains Mono", SFMono-Regular, Menlo, monospace;
+    --dsw-alias-font-mono: var(--dsw-font-mono);
+    --dsw-font-s-14: 400 14px/20px var(--dsw-font-family);
+    --dsw-font-s-strong-14: 600 14px/20px var(--dsw-font-family);
+    --dsw-font-s-13: 400 13px/18px var(--dsw-font-family);
+    --dsw-font-xs-13: 400 13px/18px var(--dsw-font-family);
+    --dsw-font-xs-regular-13: 400 13px/18px var(--dsw-font-family);
+    --dsw-font-xs-strong-13: 600 13px/18px var(--dsw-font-family);
+    --dsw-font-xxs-12: 400 12px/16px var(--dsw-font-family);
+    --dsw-font-xxs-strong-12: 600 12px/16px var(--dsw-font-family);
+    --dsw-font-xxxs-11: 400 11px/15px var(--dsw-font-family);
+    --dsw-font-xxxs-strong-11: 600 11px/15px var(--dsw-font-family);
+    --dsw-radius-xs: 6px;
+    --dsw-radius-sm: 10px;
+    --dsw-radius-md: 14px;
+    --dsw-radius-lg: 18px;
+    --dsw-radius-xl: 24px;
+    --dsw-focus-ring-width: 2px;
+    --dsw-focus-ring-color: rgba(54, 114, 240, 0.35);
+    --dsw-mask-blur: blur(18px);
 
-    /* 浅色 */
-    --dsw-alias-label-primary: #0f1115;
-    --dsw-alias-label-secondary: #61666b;
-    --dsw-alias-border-l2: #0000001a;
-    --dsw-alias-border-l3: #0000001f;
-    --dsw-alias-bg-mask-1: #0000003d;
-    --dsw-alias-bg-mask-2: #0000001f;
-    --dsw-alias-button-elevated-fill: #ffffff;
-    --dsw-alias-button-floating-hover: #f1f3f5;
-    --dsw-alias-state-business-primary: #4176e6;
-    --dsw-alias-state-error-primary: #ec1313;
-    --dsw-specific-bubble: #edf3fe;
+    /* 浅色液态玻璃 Token */
+    --dsw-alias-bg-base: rgba(246, 248, 253, 0.72);
+    --dsw-alias-bg-layer-1: rgba(255, 255, 255, 0.72);
+    --dsw-alias-bg-layer-2: rgba(255, 255, 255, 0.86);
+    --dsw-alias-bg-layer-3: rgba(240, 244, 252, 0.88);
+    --dsw-alias-bg-l2: var(--dsw-alias-bg-layer-2);
+    --dsw-alias-bg-subtle: rgba(15, 23, 42, 0.04);
+    --dsw-alias-bg-overlay: rgba(255, 255, 255, 0.90);
+    --dsw-alias-bg-mask-1: rgba(0, 0, 0, 0.24);
+    --dsw-alias-bg-mask-2: rgba(0, 0, 0, 0.12);
+    --dsw-alias-bg-skeleton: rgba(15, 23, 42, 0.07);
+    --dsw-alias-bg-multi-select: rgba(54, 114, 240, 0.12);
+    --dsw-alias-bg-module-platform: rgba(248, 250, 255, 0.76);
+    --dsw-alias-label-primary: #0f172a;
+    --dsw-alias-label-primary-foreground: #ffffff;
+    --dsw-alias-label-secondary: #475569;
+    --dsw-alias-label-tertiary: #64748b;
+    --dsw-alias-label-dimmed: #94a3b8;
+    --dsw-alias-border-default: rgba(15, 23, 42, 0.10);
+    --dsw-alias-border-l1: rgba(15, 23, 42, 0.07);
+    --dsw-alias-border-l2: rgba(15, 23, 42, 0.11);
+    --dsw-alias-border-l2-darkmode-thin: rgba(15, 23, 42, 0.11);
+    --dsw-alias-border-l3: rgba(15, 23, 42, 0.15);
+    --dsw-alias-border-l4: rgba(15, 23, 42, 0.22);
+    --dsw-alias-hairline: rgba(15, 23, 42, 0.08);
+    --dsw-alias-separator-primary: rgba(15, 23, 42, 0.08);
+    --dsw-alias-accent: #3672f0;
+    --dsw-alias-accent-ink: #ffffff;
+    --dsw-alias-accent-soft: rgba(54, 114, 240, 0.12);
+    --dsw-alias-brand-primary: #3672f0;
+    --dsw-alias-link: #2563eb;
+    --dsw-alias-danger: #dc2626;
+    --dsw-alias-button-primary-fill: #3672f0;
+    --dsw-alias-button-primary-hover: #2563eb;
+    --dsw-alias-button-elevated-fill: rgba(255, 255, 255, 0.90);
+    --dsw-alias-button-floating-fill: rgba(255, 255, 255, 0.84);
+    --dsw-alias-button-floating-hover: rgba(241, 245, 249, 0.95);
+    --dsw-alias-button-ghost-active-fill: rgba(54, 114, 240, 0.10);
+    --dsw-alias-button-ghost-active-hover: rgba(54, 114, 240, 0.16);
+    --dsw-alias-button-ghost-active-border: rgba(54, 114, 240, 0.28);
+    --dsw-alias-button-info-fill: rgba(54, 114, 240, 0.12);
+    --dsw-alias-button-info-label: #2563eb;
+    --dsw-alias-button-tool-bar-fill: rgba(255, 255, 255, 0.65);
+    --dsw-alias-button-tool-bar-fill-invisible: transparent;
+    --dsw-alias-button-tool-bar-hover: rgba(15, 23, 42, 0.06);
+    --dsw-alias-interactive-bg-hover: rgba(15, 23, 42, 0.05);
+    --dsw-alias-interactive-bg-active: rgba(15, 23, 42, 0.09);
+    --dsw-alias-interactive-bg-hover-accent: rgba(54, 114, 240, 0.14);
+    --dsw-alias-interactive-bg-hover-danger: rgba(220, 38, 38, 0.12);
+    --dsw-alias-state-business-primary: #3672f0;
+    --dsw-alias-state-business-tertiary: rgba(54, 114, 240, 0.12);
+    --dsw-alias-state-success-primary: #16a34a;
+    --dsw-alias-state-success-subtle: rgba(22, 163, 74, 0.12);
+    --dsw-alias-state-success-tertiary: rgba(22, 163, 74, 0.16);
+    --dsw-alias-state-warn-primary: #d97706;
+    --dsw-alias-state-warn-secondary: #b45309;
+    --dsw-alias-state-warn-tertiary: rgba(217, 119, 6, 0.14);
+    --dsw-alias-state-warn-label: #92400e;
+    --dsw-alias-state-error-primary: #dc2626;
+    --dsw-alias-switch-thumb: #ffffff;
+    --dsw-alias-toast-bg: rgba(15, 23, 42, 0.88);
+    --dsw-alias-tooltip-bg: rgba(15, 23, 42, 0.90);
+    --dsw-alias-markdown-code-block: rgba(15, 23, 42, 0.05);
+    --dsw-alias-markdown-code-block-banner: rgba(15, 23, 42, 0.08);
+    --dsw-alias-markdown-inline-code: rgba(15, 23, 42, 0.07);
+    --dsw-alias-markdown-citation: rgba(54, 114, 240, 0.14);
+    --dsw-alias-scrollbar-bg-l2: rgba(15, 23, 42, 0.18);
+    --dsw-alias-scrollbar-hover-l2: rgba(15, 23, 42, 0.30);
+    --dsw-specific-bubble: rgba(237, 243, 254, 0.88);
+    --dsw-specific-bubble-highlight: rgba(54, 114, 240, 0.14);
+    --dsw-specific-input-major: rgba(255, 255, 255, 0.85);
+    --dsw-specific-menu: rgba(255, 255, 255, 0.92);
+    --dsw-specific-selector: rgba(255, 255, 255, 0.85);
+    --dsw-specific-sidebar-fill: rgba(248, 250, 255, 0.78);
+    --dsw-specific-tip: rgba(15, 23, 42, 0.86);
+    --dsw-shadow-lv1: 0 2px 10px rgba(15, 23, 42, 0.06);
+    --dsw-shadow-lv2: 0 8px 24px rgba(15, 23, 42, 0.10);
+    --dsw-shadow-lv3: 0 16px 40px rgba(15, 23, 42, 0.16);
   }
-  /* 系统深色（WebView 的 prefers-color-scheme 跟随 uiMode，与 themeJson().dark 同源） */
+  :root[data-theme="dark"], :root.dark {
+    --dsw-alias-bg-base: rgba(14, 17, 24, 0.78);
+    --dsw-alias-bg-layer-1: rgba(24, 28, 38, 0.76);
+    --dsw-alias-bg-layer-2: rgba(32, 37, 50, 0.86);
+    --dsw-alias-bg-layer-3: rgba(42, 48, 64, 0.90);
+    --dsw-alias-bg-l2: var(--dsw-alias-bg-layer-2);
+    --dsw-alias-bg-subtle: rgba(255, 255, 255, 0.05);
+    --dsw-alias-bg-overlay: rgba(26, 30, 42, 0.92);
+    --dsw-alias-bg-mask-1: rgba(0, 0, 0, 0.54);
+    --dsw-alias-bg-mask-2: rgba(0, 0, 0, 0.28);
+    --dsw-alias-bg-skeleton: rgba(255, 255, 255, 0.08);
+    --dsw-alias-bg-multi-select: rgba(110, 168, 255, 0.18);
+    --dsw-alias-bg-module-platform: rgba(20, 24, 34, 0.80);
+    --dsw-alias-label-primary: #f1f5f9;
+    --dsw-alias-label-primary-foreground: #0f172a;
+    --dsw-alias-label-secondary: #cbd5e1;
+    --dsw-alias-label-tertiary: #94a3b8;
+    --dsw-alias-label-dimmed: #64748b;
+    --dsw-alias-border-default: rgba(255, 255, 255, 0.12);
+    --dsw-alias-border-l1: rgba(255, 255, 255, 0.08);
+    --dsw-alias-border-l2: rgba(255, 255, 255, 0.14);
+    --dsw-alias-border-l2-darkmode-thin: rgba(255, 255, 255, 0.10);
+    --dsw-alias-border-l3: rgba(255, 255, 255, 0.18);
+    --dsw-alias-border-l4: rgba(255, 255, 255, 0.26);
+    --dsw-alias-hairline: rgba(255, 255, 255, 0.10);
+    --dsw-alias-separator-primary: rgba(255, 255, 255, 0.10);
+    --dsw-alias-accent: #7aaaff;
+    --dsw-alias-accent-ink: #0b1220;
+    --dsw-alias-accent-soft: rgba(122, 170, 255, 0.18);
+    --dsw-alias-brand-primary: #7aaaff;
+    --dsw-alias-link: #8bb8ff;
+    --dsw-alias-danger: #f87171;
+    --dsw-alias-button-primary-fill: #4f86f7;
+    --dsw-alias-button-primary-hover: #6496fa;
+    --dsw-alias-button-elevated-fill: rgba(45, 50, 66, 0.90);
+    --dsw-alias-button-floating-fill: rgba(40, 46, 60, 0.86);
+    --dsw-alias-button-floating-hover: rgba(54, 62, 82, 0.92);
+    --dsw-alias-button-ghost-active-fill: rgba(122, 170, 255, 0.16);
+    --dsw-alias-button-ghost-active-hover: rgba(122, 170, 255, 0.24);
+    --dsw-alias-button-ghost-active-border: rgba(122, 170, 255, 0.36);
+    --dsw-alias-button-info-fill: rgba(122, 170, 255, 0.16);
+    --dsw-alias-button-info-label: #93c5fd;
+    --dsw-alias-button-tool-bar-fill: rgba(255, 255, 255, 0.08);
+    --dsw-alias-button-tool-bar-hover: rgba(255, 255, 255, 0.12);
+    --dsw-alias-interactive-bg-hover: rgba(255, 255, 255, 0.08);
+    --dsw-alias-interactive-bg-active: rgba(255, 255, 255, 0.14);
+    --dsw-alias-interactive-bg-hover-accent: rgba(122, 170, 255, 0.20);
+    --dsw-alias-interactive-bg-hover-danger: rgba(248, 113, 113, 0.18);
+    --dsw-alias-state-business-primary: #7aaaff;
+    --dsw-alias-state-business-tertiary: rgba(122, 170, 255, 0.18);
+    --dsw-alias-state-success-primary: #4ade80;
+    --dsw-alias-state-success-subtle: rgba(74, 222, 128, 0.16);
+    --dsw-alias-state-success-tertiary: rgba(74, 222, 128, 0.20);
+    --dsw-alias-state-warn-primary: #fbbf24;
+    --dsw-alias-state-warn-secondary: #f59e0b;
+    --dsw-alias-state-warn-tertiary: rgba(251, 191, 36, 0.16);
+    --dsw-alias-state-warn-label: #fde68a;
+    --dsw-alias-state-error-primary: #f87171;
+    --dsw-alias-switch-thumb: #f8fafc;
+    --dsw-alias-toast-bg: rgba(36, 42, 56, 0.94);
+    --dsw-alias-tooltip-bg: rgba(36, 42, 56, 0.96);
+    --dsw-alias-markdown-code-block: rgba(255, 255, 255, 0.06);
+    --dsw-alias-markdown-code-block-banner: rgba(255, 255, 255, 0.09);
+    --dsw-alias-markdown-inline-code: rgba(255, 255, 255, 0.10);
+    --dsw-alias-markdown-citation: rgba(122, 170, 255, 0.20);
+    --dsw-alias-scrollbar-bg-l2: rgba(255, 255, 255, 0.20);
+    --dsw-alias-scrollbar-hover-l2: rgba(255, 255, 255, 0.34);
+    --dsw-specific-bubble: rgba(44, 50, 66, 0.88);
+    --dsw-specific-bubble-highlight: rgba(122, 170, 255, 0.22);
+    --dsw-specific-input-major: rgba(30, 35, 48, 0.88);
+    --dsw-specific-menu: rgba(30, 35, 48, 0.94);
+    --dsw-specific-selector: rgba(34, 40, 54, 0.90);
+    --dsw-specific-sidebar-fill: rgba(20, 24, 34, 0.82);
+    --dsw-specific-tip: rgba(38, 44, 58, 0.94);
+    --dsw-shadow-lv1: 0 2px 12px rgba(0, 0, 0, 0.24);
+    --dsw-shadow-lv2: 0 10px 28px rgba(0, 0, 0, 0.36);
+    --dsw-shadow-lv3: 0 20px 48px rgba(0, 0, 0, 0.48);
+  }
   @media (prefers-color-scheme: dark) {
-    :root {
-      --dsw-alias-label-primary: #f9fafb;
-      --dsw-alias-label-secondary: #cfd3d6;
-      --dsw-alias-border-l2: #ffffff1f;
-      --dsw-alias-border-l3: #ffffff29;
-      --dsw-alias-bg-mask-1: #00000080;
-      --dsw-alias-bg-mask-2: #00000033;
-      --dsw-alias-button-elevated-fill: #43454a;
-      --dsw-alias-button-floating-hover: #353638;
+    :root:not([data-theme="light"]) {
+      --dsw-alias-bg-base: rgba(14, 17, 24, 0.78);
+      --dsw-alias-bg-layer-1: rgba(24, 28, 38, 0.76);
+      --dsw-alias-bg-layer-2: rgba(32, 37, 50, 0.86);
+      --dsw-alias-label-primary: #f1f5f9;
+      --dsw-alias-label-secondary: #cbd5e1;
+      --dsw-alias-border-l2: rgba(255, 255, 255, 0.14);
+      --dsw-alias-border-l3: rgba(255, 255, 255, 0.18);
+      --dsw-alias-button-elevated-fill: rgba(45, 50, 66, 0.90);
+      --dsw-alias-button-floating-hover: rgba(54, 62, 82, 0.92);
       --dsw-alias-state-business-primary: #7aaaff;
-      --dsw-alias-state-error-primary: #f25a5a;
-      --dsw-specific-bubble: #2c2c2e;
+      --dsw-alias-state-error-primary: #f87171;
+      --dsw-specific-bubble: rgba(44, 50, 66, 0.88);
     }
   }
 </style>
@@ -108,7 +267,6 @@
 <div id="ds-slots"></div>
 <div id="ds-status"></div>
 
-<!-- React 18.3.1 UMD（本地，不走网络）：给 dsh-dafeiyu / dsh-dafeiyu-pet / dsh-ventus-whale 的 require('react') 用 -->
 <script src="vendor/react.js"></script>
 <script src="vendor/react-dom.js"></script>
 <script src="host.js"></script>

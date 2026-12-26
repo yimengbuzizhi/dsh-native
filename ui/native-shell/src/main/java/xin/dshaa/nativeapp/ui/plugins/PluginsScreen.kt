@@ -19,10 +19,31 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.runtime.saveable.rememberSaveable
-import androidx.compose.material3.Tab
-import androidx.compose.material3.TabRow
 import androidx.compose.material.icons.rounded.Search
+import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.unit.sp
+import com.kyant.backdrop.throttleBackdrops
+import xin.dshaa.ui.design.glass.Candy
+import xin.dshaa.ui.design.glass.Capsule
+import xin.dshaa.ui.design.glass.ClearType
+import xin.dshaa.ui.design.glass.GlassBackButton
+import xin.dshaa.ui.design.glass.GlassCircle
+import xin.dshaa.ui.design.glass.GlassIcon
+import xin.dshaa.ui.design.glass.GlassPill
+import xin.dshaa.ui.design.glass.GlassSheet
+import xin.dshaa.ui.design.glass.GlassTab
+import xin.dshaa.ui.design.glass.GlassTabs
+import xin.dshaa.ui.design.glass.GlassToggle
+import xin.dshaa.ui.design.glass.HeaderButtonSize
+import xin.dshaa.ui.design.glass.RoundedRectangle
+import xin.dshaa.ui.design.glass.WashPanel
+import xin.dshaa.ui.design.glass.glassBar
+import xin.dshaa.ui.design.glass.pressable
+import xin.dshaa.ui.design.glass.typingLayer
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -42,6 +63,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.KeyboardArrowRight
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.ChatBubbleOutline
 import androidx.compose.material.icons.rounded.CheckCircle
@@ -50,8 +72,6 @@ import androidx.compose.material.icons.rounded.Delete
 import androidx.compose.material.icons.rounded.Extension
 import androidx.compose.material.icons.rounded.GridView
 import androidx.compose.material.icons.rounded.Info
-import androidx.compose.material.icons.rounded.KeyboardArrowRight
-import androidx.compose.material.icons.rounded.ArrowBack
 import androidx.compose.material.icons.rounded.Menu
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Settings
@@ -271,54 +291,106 @@ fun PluginsScreen(
     // M87-F：切到「扩展点」页签时重算一次快照（命中/耗时只在本进程内存里）。
     LaunchedEffect(tab) { PluginsTabMemory.index = tab; if (tab == 3) onRefreshExtensions() }
 
+    val listState = rememberLazyListState()
     Column(Modifier.fillMaxSize().background(Color.Transparent)) {
+        // 顶栏：Artefact 浮空液态玻璃导航 + 状态胶囊 + 帮助按钮
         Row(
             Modifier
                 .fillMaxWidth()
-                .dshTopBarSurface()
-                .padding(horizontal = 12.dp, vertical = 10.dp),
+                .statusBarsPadding()
+                .padding(horizontal = 12.dp, vertical = 8.dp),
             verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(10.dp),
         ) {
-            Box(
-                Modifier.size(48.dp).clip(CircleShape).clickable(role = Role.Button) {
-                    if (onBack != null) onBack() else onOpenDrawer()
-                },
-                contentAlignment = Alignment.Center,
-            ) {
-                if (onBack != null) {
-                    Icon(Icons.Rounded.ArrowBack, "返回设置", tint = c.text, modifier = Modifier.size(23.dp))
-                } else {
-                    Icon(Icons.Rounded.Menu, "菜单", tint = c.text, modifier = Modifier.size(23.dp))
+            if (onBack != null) {
+                GlassBackButton(onBack = onBack, label = "返回设置")
+            } else {
+                GlassCircle(onClick = onOpenDrawer, size = HeaderButtonSize, label = "菜单") {
+                    GlassIcon(Icons.Rounded.Menu, null, Modifier.size(20.dp))
                 }
             }
-            Spacer(Modifier.width(4.dp))
-            Column(Modifier.weight(1f)) {
-                Text("插件", style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.Bold, color = c.text)
+            Column(
+                Modifier
+                    .weight(1f)
+                    .heightIn(min = HeaderButtonSize)
+                    .glassBar(Capsule)
+                    .padding(horizontal = 16.dp, vertical = 5.dp),
+                verticalArrangement = Arrangement.Center,
+            ) {
+                Text("插件中心", style = ClearType.BodyStrong, color = c.text, maxLines = 1, overflow = TextOverflow.Ellipsis)
                 Text(
-                    "原生 ${builtins.size + nativeRecords.size} · Node $nodeCount · 宿主 ${nodeHostStatus.title}",
-                    style = MaterialTheme.typography.labelMedium,
+                    "原生 ${builtins.size + nativeRecords.size} · Node $nodeCount · ${nodeHostStatus.title}",
+                    style = MaterialTheme.typography.labelSmall,
                     color = c.faint,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
                 )
             }
-            TextButton(onClick = { showCapabilities = true }) { Text("帮助", color = c.sub) }
-        }
-
-        TabRow(selectedTabIndex = tab, containerColor = c.panel, contentColor = c.brand) {
-            listOf("导入", "内置", "角色", "扩展点").forEachIndexed { index, label ->
-                Tab(selected = tab == index, onClick = { tab = index }, text = { Text(label) })
+            GlassCircle(onClick = { showCapabilities = true }, size = HeaderButtonSize, label = "帮助") {
+                GlassIcon(Icons.Rounded.Info, null, Modifier.size(19.dp))
             }
         }
-        OutlinedTextField(
-            value = query, onValueChange = { query = it }, singleLine = true,
-            placeholder = { Text("搜索名称、ID、描述或角色") },
-            leadingIcon = { Icon(Icons.Rounded.Search, null) },
-            trailingIcon = { if (query.isNotEmpty()) TextButton(onClick = { query = "" }) { Text("清空") } },
-            modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 10.dp),
-            shape = RoundedCornerShape(14.dp),
+
+        val tabs = remember {
+            listOf(
+                GlassTab("导入", accent = Candy.Sky),
+                GlassTab("内置", accent = Candy.Mint),
+                GlassTab("角色", accent = Candy.Grape),
+                GlassTab("扩展点", accent = Candy.Tangerine),
+            )
+        }
+        GlassTabs(
+            tabs = tabs,
+            selected = tab,
+            onSelect = { tab = it },
+            height = 44.dp,
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 16.dp, vertical = 4.dp),
         )
+
+        Row(
+            Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 16.dp, vertical = 6.dp)
+                .heightIn(min = 42.dp)
+                .glassBar(Capsule)
+                .padding(horizontal = 14.dp, vertical = 6.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            Icon(Icons.Rounded.Search, null, tint = c.faint, modifier = Modifier.size(18.dp))
+            BasicTextField(
+                value = query,
+                onValueChange = { query = it },
+                singleLine = true,
+                modifier = Modifier.weight(1f).typingLayer(),
+                textStyle = TextStyle(color = c.text, fontSize = 14.5.sp),
+                cursorBrush = SolidColor(c.brand),
+                decorationBox = { inner ->
+                    if (query.isEmpty()) {
+                        Text("搜索名称、ID、描述或角色…", style = MaterialTheme.typography.bodyMedium, color = c.faint)
+                    }
+                    inner()
+                },
+            )
+            if (query.isNotEmpty()) {
+                Box(
+                    Modifier.size(26.dp).clip(CircleShape).pressable({ query = "" }, pressedScale = 0.88f),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Icon(Icons.Rounded.Close, "清空搜索", tint = c.faint, modifier = Modifier.size(16.dp))
+                }
+            }
+        }
+
         LazyColumn(
-            modifier = Modifier.weight(1f).fillMaxWidth(),
-            contentPadding = PaddingValues(start = 16.dp, end = 16.dp, bottom = 110.dp),
+            state = listState,
+            modifier = Modifier
+                .weight(1f)
+                .fillMaxWidth()
+                .throttleBackdrops { listState.isScrollInProgress },
+            contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 4.dp, bottom = 110.dp),
             verticalArrangement = Arrangement.spacedBy(10.dp),
         ) {
             if (notice != null) item {
@@ -771,7 +843,7 @@ private fun ImportCard(busy: Boolean, limits: String, onPick: () -> Unit) {
                     strokeWidth = 2.dp,
                 )
             } else {
-                Icon(Icons.Rounded.KeyboardArrowRight, null, tint = c.faint, modifier = Modifier.size(22.dp))
+                Icon(Icons.AutoMirrored.Rounded.KeyboardArrowRight, null, tint = c.faint, modifier = Modifier.size(22.dp))
             }
         }
     }
@@ -846,10 +918,10 @@ private fun NodeHostSection(
                         fontWeight = FontWeight.Medium,
                         modifier = Modifier.weight(1f),
                     )
-                    Switch(
+                    GlassToggle(
                         checked = enabled,
-                        onCheckedChange = onToggle,
-                        colors = SwitchDefaults.colors(checkedTrackColor = c.brand, uncheckedTrackColor = c.line2),
+                        onChange = onToggle,
+                        accent = c.brand,
                     )
                 }
                 if (status.detail.isNotBlank()) {
@@ -1419,6 +1491,7 @@ private fun PluginRecord.hasAnyEffectiveContribution(): Boolean =
         slots.isNotEmpty() ||
         provides.isNotEmpty() ||
         subscriptions.isNotEmpty() ||
+        webRoutes.isNotEmpty() ||
         clientUi ||
         contributions.any { it.kind.id != "script" }
 
@@ -1429,6 +1502,7 @@ private fun PluginRecord.capabilitySummaryParts(): List<String> = buildList {
     if (projections.isNotEmpty()) add("${projections.size} 投影")
     if (llmProviders.isNotEmpty()) add("${llmProviders.size} 模型")
     if (slots.isNotEmpty()) add("${slots.size} 插槽")
+    if (webRoutes.isNotEmpty()) add("${webRoutes.size} Web API")
     if (clientUi || routes.isNotEmpty()) add("界面")
     if (toolMiddleware || llmMiddleware || storageHooks) add("中间件")
 }
@@ -1444,27 +1518,33 @@ private fun PluginCard(
     val c = DshTheme2.colors
     val emptyShell = record.error == null && !record.hasAnyEffectiveContribution()
     val partialCompat = record.error == null && record.unsupported.isNotEmpty()
-    val borderColor = when {
-        record.error != null -> c.danger.copy(alpha = 0.45f)
-        emptyShell || partialCompat -> c.warn.copy(alpha = 0.45f)
-        else -> c.line2
+    val accent = when {
+        record.error != null || record.missingServices.isNotEmpty() -> Candy.Tomato
+        emptyShell || partialCompat -> Candy.Tangerine
+        record.clientUi -> Candy.Grape
+        record.webRoutes.isNotEmpty() -> Candy.Mint
+        else -> Candy.Sky
     }
-    Surface(
-        modifier = Modifier.fillMaxWidth().clickable { onOpen() },
-        shape = RoundedCornerShape(16.dp), color = c.panel,
-        border = BorderStroke(1.dp, borderColor),
+    WashPanel(
+        modifier = Modifier.fillMaxWidth().pressable(onOpen, pressedScale = 0.98f),
+        shape = RoundedRectangle(22.dp),
     ) {
         Row(Modifier.padding(horizontal = 14.dp, vertical = 12.dp), verticalAlignment = Alignment.CenterVertically) {
-            Box(Modifier.size(36.dp).clip(RoundedCornerShape(11.dp)).background(c.brandSoft), contentAlignment = Alignment.Center) {
-                Icon(Icons.Rounded.Extension, null, tint = c.brand, modifier = Modifier.size(19.dp))
+            Box(
+                Modifier
+                    .size(40.dp)
+                    .clip(RoundedRectangle(13.dp))
+                    .background(accent.copy(alpha = if (c.isDark) 0.24f else 0.14f)),
+                contentAlignment = Alignment.Center,
+            ) {
+                Icon(Icons.Rounded.Extension, null, tint = accent, modifier = Modifier.size(20.dp))
             }
             Spacer(Modifier.width(12.dp))
             Column(Modifier.weight(1f)) {
                 Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                     Text(
                         record.name,
-                        style = MaterialTheme.typography.bodyLarge,
-                        fontWeight = FontWeight.Medium,
+                        style = ClearType.BodyStrong,
                         color = c.text,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
@@ -1504,9 +1584,8 @@ private fun PluginCard(
                     overflow = TextOverflow.Ellipsis,
                 )
             }
-            Spacer(Modifier.width(6.dp))
-            Switch(checked = record.enabled, onCheckedChange = onToggle,
-                colors = SwitchDefaults.colors(checkedTrackColor = c.brand, uncheckedTrackColor = c.line2))
+            Spacer(Modifier.width(8.dp))
+            GlassToggle(checked = record.enabled, onChange = onToggle, accent = c.brand)
         }
     }
 }
@@ -1542,35 +1621,15 @@ fun PluginDetailDialog(
             Toast.makeText(context, "系统通知权限未开：插件通知不会出现在通知栏", Toast.LENGTH_LONG).show()
         }
     }
-    Dialog(onDismissRequest = onDismiss) {
-        Surface(shape = RoundedCornerShape(22.dp), color = c.surface) {
-            Column(Modifier.fillMaxWidth().heightIn(max = 580.dp).padding(20.dp)) {
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Box(
-                        Modifier.size(42.dp).clip(RoundedCornerShape(13.dp)).background(c.brandSoft),
-                        contentAlignment = Alignment.Center,
-                    ) {
-                        Icon(Icons.Rounded.Extension, null, tint = c.brand, modifier = Modifier.size(22.dp))
-                    }
-                    Spacer(Modifier.width(12.dp))
-                    Column(Modifier.weight(1f)) {
-                        Text(
-                            record.name,
-                            style = MaterialTheme.typography.titleMedium,
-                            fontWeight = FontWeight.Bold,
-                            color = c.text,
-                        )
-                        Text(
-                            "${record.version} · ${record.format} · 归属 ${PluginOwnership.label(record.ownership)} · " +
-                                (if (record.enabled) "已启用" else "已停用"),
-                            style = MaterialTheme.typography.labelSmall,
-                            color = c.faint,
-                        )
-                    }
-                }
-
-                Spacer(Modifier.height(14.dp))
-                Column(Modifier.weight(1f, fill = false).verticalScroll(rememberScrollState())) {
+    GlassSheet(
+        onDismiss = onDismiss,
+        title = record.name,
+        subtitle = "${record.version} · ${record.format} · 归属 ${PluginOwnership.label(record.ownership)} · " +
+            (if (record.enabled) "已启用" else "已停用"),
+        maxHeightFraction = 0.88f,
+    ) {
+        Column(Modifier.fillMaxWidth().padding(horizontal = 20.dp)) {
+            Column(Modifier.weight(1f, fill = false).heightIn(max = 460.dp).verticalScroll(rememberScrollState())) {
                     DetailField("归属", PluginOwnership.label(record.ownership))
                     DetailField("插件目录", record.path)
                     DetailField("入口", record.main.ifBlank { "—（声明式包，无 JS 入口）" })
@@ -1588,27 +1647,45 @@ fun PluginDetailDialog(
                         )
                     }
                     if (record.clientUi) {
-                        // M71：原生替身（大肥鱼 / 3D 鲸鱼娘 / 鲸鱼娘挂件）全部删除，
-                        // dsh.client 只走通用客户端插件宿主（跑插件自己的代码）。
+                        // M71 / Native DSH：dsh.client 与 exports["./client"] 直接在应用内挂载（免悬浮窗权限），
+                        // 也支持独立整页与悬浮窗两种打开方式。
                         DetailField(
-                            "界面扩展",
-                            "含浏览器半侧（dsh.client）：鲸歌用通用客户端插件宿主跑插件自己的 client.js" +
-                                "（下方「打开插件窗口」），不再按插件重画；桌面专属的原生 Helper（Electron/Qt/PowerShell）" +
-                                "不能在 Android 执行。",
+                            "界面扩展（dsh.client）",
+                            "已原生接通 DeepSeek Harness 客户端运行环境（React / dsh-client-store / ui-primitives / ctx.webServer 路由），" +
+                                "插件声明的侧边栏、输入框、设置槽位会自动挂载到应用内，也可直接以整页或悬浮窗打开。",
                         )
-                        if (onOpenWindow != null) {
-                            Spacer(Modifier.height(8.dp))
-                            TextButton(onClick = onOpenWindow) {
-                                Icon(
-                                    Icons.Rounded.KeyboardArrowRight,
-                                    null,
-                                    tint = c.brand,
-                                    modifier = Modifier.size(16.dp),
-                                )
-                                Spacer(Modifier.width(6.dp))
-                                Text("打开插件窗口", color = c.brand)
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            if (record.enabled && onOpenPage != null) {
+                                TextButton(onClick = { onOpenPage(record.routes.firstOrNull()?.id ?: "client") }) {
+                                    Icon(
+                                        Icons.AutoMirrored.Rounded.KeyboardArrowRight,
+                                        null,
+                                        tint = c.brand,
+                                        modifier = Modifier.size(16.dp),
+                                    )
+                                    Spacer(Modifier.width(4.dp))
+                                    Text("应用内打开", color = c.brand)
+                                }
+                            }
+                            if (onOpenWindow != null) {
+                                TextButton(onClick = onOpenWindow) {
+                                    Icon(
+                                        Icons.AutoMirrored.Rounded.KeyboardArrowRight,
+                                        null,
+                                        tint = c.sub,
+                                        modifier = Modifier.size(16.dp),
+                                    )
+                                    Spacer(Modifier.width(4.dp))
+                                    Text("悬浮窗打开", color = c.sub)
+                                }
                             }
                         }
+                    }
+                    if (record.webRoutes.isNotEmpty()) {
+                        DetailField(
+                            "HTTP 服务路由（ctx.webServer）",
+                            record.webRoutes.joinToString("\n") { "· $it" },
+                        )
                     }
                     record.bundlePatch?.let { DetailField("组合包补丁", it) }
                     if (record.bundleChildren.isNotEmpty()) {
@@ -1694,7 +1771,7 @@ fun PluginDetailDialog(
                             if (record.enabled && route.page && onOpenPage != null) {
                                 TextButton(onClick = { onOpenPage(route.id) }) {
                                     Icon(
-                                        Icons.Rounded.KeyboardArrowRight,
+                                        Icons.AutoMirrored.Rounded.KeyboardArrowRight,
                                         null,
                                         tint = c.brand,
                                         modifier = Modifier.size(16.dp),
@@ -1713,7 +1790,7 @@ fun PluginDetailDialog(
                         if (record.enabled && onOpenWindow != null) {
                             TextButton(onClick = onOpenWindow) {
                                 Icon(
-                                    Icons.Rounded.KeyboardArrowRight,
+                                    Icons.AutoMirrored.Rounded.KeyboardArrowRight,
                                     null,
                                     tint = c.brand,
                                     modifier = Modifier.size(16.dp),
@@ -1929,40 +2006,57 @@ fun PluginDetailDialog(
                 }
 
                 Spacer(Modifier.height(14.dp))
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    TextButton(onClick = onReload) {
-                        Icon(Icons.Rounded.Refresh, null, tint = c.brand, modifier = Modifier.size(16.dp))
-                        Spacer(Modifier.width(4.dp))
-                        Text("重新加载", color = c.brand)
+                Row(
+                    Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    GlassPill(
+                        onClick = onReload,
+                        height = 42.dp,
+                        tint = c.brand,
+                        horizontalPadding = 14.dp,
+                    ) {
+                        Icon(Icons.Rounded.Refresh, null, tint = Color.White, modifier = Modifier.size(16.dp))
+                        Text("重新加载", style = ClearType.Label, fontWeight = FontWeight.SemiBold, color = Color.White)
                     }
-                    TextButton(onClick = onDelete) {
-                        Icon(Icons.Rounded.Delete, null, tint = c.danger, modifier = Modifier.size(16.dp))
-                        Spacer(Modifier.width(4.dp))
-                        Text("删除", color = c.danger)
+                    GlassPill(
+                        onClick = onDelete,
+                        height = 42.dp,
+                        tint = Candy.Tomato,
+                        horizontalPadding = 14.dp,
+                    ) {
+                        Icon(Icons.Rounded.Delete, null, tint = Color.White, modifier = Modifier.size(16.dp))
+                        Text("删除", style = ClearType.Label, fontWeight = FontWeight.SemiBold, color = Color.White)
                     }
                     Spacer(Modifier.weight(1f))
-                    TextButton(onClick = onDismiss) { Text("关闭", color = c.sub) }
-                }
-            }
-        }
-
-        pendingGrant?.let { permission ->
-            PermissionConfirmDialog(
-                permission = permission,
-                onDismiss = { pendingGrant = null },
-                onConfirm = {
-                    pendingGrant = null
-                    onGrant(permission.raw)
-                    // 勾选 notify 之后才请求系统权限（Android 13+）；低版本不需要。
-                    if (permission.kind == PluginPermissionKind.NOTIFY &&
-                        Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
-                        !systemNotifyGranted
+                    GlassPill(
+                        onClick = onDismiss,
+                        height = 42.dp,
+                        horizontalPadding = 14.dp,
                     ) {
-                        notifyPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+                        Text("关闭", style = ClearType.Label, fontWeight = FontWeight.Medium, color = c.text)
                     }
-                },
-            )
+                }
         }
+    }
+
+    pendingGrant?.let { permission ->
+        PermissionConfirmDialog(
+            permission = permission,
+            onDismiss = { pendingGrant = null },
+            onConfirm = {
+                pendingGrant = null
+                onGrant(permission.raw)
+                // 勾选 notify 之后才请求系统权限（Android 13+）；低版本不需要。
+                if (permission.kind == PluginPermissionKind.NOTIFY &&
+                    Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+                    !systemNotifyGranted
+                ) {
+                    notifyPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+                }
+            },
+        )
     }
 }
 
@@ -2021,7 +2115,7 @@ private fun ConfigSection(record: PluginRecord, onSetConfig: (String) -> Unit) {
                 overflow = TextOverflow.Ellipsis,
                 modifier = Modifier.widthIn(max = 170.dp).padding(start = 8.dp),
             )
-            Icon(Icons.Rounded.KeyboardArrowRight, null, tint = c.faint, modifier = Modifier.size(18.dp))
+            Icon(Icons.AutoMirrored.Rounded.KeyboardArrowRight, null, tint = c.faint, modifier = Modifier.size(18.dp))
         }
     }
     val configError = record.configError
@@ -2101,7 +2195,7 @@ private fun ConfigEditDialog(
                 text = {
                     Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                         Text(if (checked) "已开启" else "已关闭", color = c.sub, modifier = Modifier.weight(1f))
-                        Switch(checked = checked, onCheckedChange = { checked = it })
+                        GlassToggle(checked = checked, onChange = { checked = it }, accent = c.brand)
                     }
                 },
                 confirmButton = { TextButton(onClick = { onSave(JsonPrimitive(checked)) }) { Text("保存", color = c.brand) } },
@@ -2420,10 +2514,10 @@ private fun BuiltinSwitchRow(
                 overflow = TextOverflow.Ellipsis,
             )
         }
-        Switch(
+        GlassToggle(
             checked = item.enabled,
-            onCheckedChange = { on -> onToggle(item.plugin.id, on) },
-            colors = SwitchDefaults.colors(checkedTrackColor = c.brand, uncheckedTrackColor = c.line2),
+            onChange = { on -> onToggle(item.plugin.id, on) },
+            accent = c.brand,
         )
     }
 }

@@ -67,6 +67,13 @@
 - 提示词、工具 schema、会话 v4 格式、协议字段均来自 npm 包 `@deepseek-ai/dsh@0.2.2-rc.1` 及其依赖（`docs/port/` 有逐字记录）。
 - 只使用其规范与资源（`core/prompt/src/main/resources/prompt/0.2.2-rc.1/`），不包含其源代码。
 
+## 液态玻璃引擎与设计系统（AndroidLiquidGlass / Artefact / AndroidLiquidGlassView）
+
+- **AndroidLiquidGlass（Kyant0）**：https://github.com/Kyant0/AndroidLiquidGlass — Apache License 2.0（`thirdparty/backdrop/`，详见 `thirdparty/backdrop/LICENSE`）。
+- **Artefact / ClearPDF Liquid Glass UI（Chethan616）**：https://github.com/Chethan616/Artefact — MIT / Apache-2.0 双许可。`ui/design/src/main/java/xin/dshaa/ui/design/glass/` 中的 `GlassStage`、`Aurora`、`AdaptiveGlass`、`AdaptiveInk`、`LiquidMorph`、`MorphButton`、`Motion`、`Press`、`Haptics`、`Surfaces`、`Buttons`、`Controls`、`Tabs`、`Overlays`、`ClearTheme` 移植自 Artefact Liquid Glass 并按本项目原生架构适配。
+- **AndroidLiquidGlassView（Donny Yale / QmDeve）**：https://github.com/QmDeve/AndroidLiquidGlassView — MIT 许可。速度挤压拉伸（`LiquidStretchState`）参考自其 `LiquidTracker`。
+- **kyant0/shapes**：`io.github.kyant0:shapes` — Apache License 2.0（连续圆角与胶囊几何）。
+
 ## 其它
 
 - zstd-jni 1.5.6-8（Apache-2.0）

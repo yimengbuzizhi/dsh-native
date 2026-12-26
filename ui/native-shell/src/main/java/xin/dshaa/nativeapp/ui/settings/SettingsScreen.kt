@@ -13,6 +13,7 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
@@ -68,15 +69,19 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import xin.dshaa.nativeapp.data.GitHubAuth
 import xin.dshaa.nativeapp.ui.shell.slots.SlotDock
-import xin.dshaa.ui.design.component.GlassSurface
 import xin.dshaa.ui.design.component.SettingsCard
 import xin.dshaa.ui.design.component.SettingsGroup
 import xin.dshaa.ui.design.component.SettingsNavRow
-import xin.dshaa.ui.design.component.dshTopBarSurface
-import xin.dshaa.ui.design.component.liquidGlass
+import xin.dshaa.ui.design.glass.Candy
+import xin.dshaa.ui.design.glass.ClearType
+import xin.dshaa.ui.design.glass.GlassCircle
+import xin.dshaa.ui.design.glass.RoundedRectangle
+import xin.dshaa.ui.design.glass.WashPanel
+import xin.dshaa.ui.design.glass.clear
+import xin.dshaa.ui.design.glass.glassBar
+import xin.dshaa.ui.design.glass.pressable
+import xin.dshaa.ui.design.glass.typingLayer
 import xin.dshaa.ui.design.theme.DshTheme2
-import xin.dshaa.ui.design.theme.LiquidLevel
-import xin.dshaa.ui.design.theme.LiquidRadius
 import xin.dshaa.ui.shellapi.BuiltinPageIds
 import xin.dshaa.ui.shellapi.data.SettingsStore
 
@@ -495,27 +500,34 @@ fun SettingsScreen(
         }
     }
 
+    val cl = clear
     Column(Modifier.fillMaxSize().background(Color.Transparent)) {
-        // 顶栏：48dp 菜单触控目标 + 标题
+        // Artefact 悬浮液态玻璃顶栏：独立圆形菜单按钮 + 居中悬浮标题胶囊
         Row(
-            Modifier.fillMaxWidth().dshTopBarSurface().padding(horizontal = 8.dp, vertical = 6.dp),
+            Modifier
+                .fillMaxWidth()
+                .statusBarsPadding()
+                .padding(horizontal = 14.dp, vertical = 8.dp),
             verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(10.dp),
         ) {
             if (menuVisible) {
-                Box(
-                    Modifier
-                        .size(48.dp)
-                        .clip(CircleShape)
-                        .clickable(role = Role.Button) { onOpenDrawer() },
-                    contentAlignment = Alignment.Center,
-                ) {
-                    Icon(Icons.Rounded.Menu, "打开侧边栏", tint = c.text, modifier = Modifier.size(23.dp))
+                GlassCircle(onClick = onOpenDrawer, label = "打开侧边栏") {
+                    Icon(Icons.Rounded.Menu, null, tint = cl.ink, modifier = Modifier.size(20.dp))
                 }
-                Spacer(Modifier.width(2.dp))
-            } else {
-                Spacer(Modifier.width(8.dp))
             }
-            Text("设置", style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.Bold, color = c.text)
+            Row(
+                Modifier
+                    .weight(1f)
+                    .glassBar(shape = RoundedRectangle(22.dp), surface = cl.glass, blur = 12.dp)
+                    .padding(horizontal = 16.dp, vertical = 10.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Text("设置", style = ClearType.Title, color = cl.ink, modifier = Modifier.weight(1f))
+                if (versionName.isNotBlank()) {
+                    Text("v$versionName", style = ClearType.Caption, color = cl.inkSoft)
+                }
+            }
         }
 
         Column(
@@ -523,35 +535,28 @@ fun SettingsScreen(
                 .fillMaxSize()
                 .verticalScroll(scrollState)
                 .navigationBarsPadding()
-                .padding(horizontal = 16.dp, vertical = 10.dp),
+                .padding(horizontal = 16.dp, vertical = 6.dp),
         ) {
-            // 快速搜索栏
+            // 悬浮液态玻璃搜索栏（typingLayer 隔离光标重绘）
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .clip(RoundedCornerShape(LiquidRadius.m))
-                    .liquidGlass(
-                        shape = RoundedCornerShape(LiquidRadius.m),
-                        level = LiquidLevel.Card,
-                    )
-                    .padding(horizontal = 12.dp, vertical = 10.dp),
+                    .glassBar(shape = RoundedRectangle(22.dp), surface = cl.glass, blur = 14.dp)
+                    .padding(horizontal = 14.dp, vertical = 11.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                Icon(Icons.Rounded.Search, contentDescription = null, tint = c.faint, modifier = Modifier.size(18.dp))
+                Icon(Icons.Rounded.Search, contentDescription = null, tint = cl.inkSoft, modifier = Modifier.size(18.dp))
                 Spacer(Modifier.width(8.dp))
                 BasicTextField(
                     value = searchQuery,
                     onValueChange = { searchQuery = it },
                     singleLine = true,
-                    textStyle = TextStyle(
-                        color = c.text,
-                        fontSize = MaterialTheme.typography.bodyMedium.fontSize,
-                    ),
+                    textStyle = ClearType.Body.copy(color = cl.ink),
                     cursorBrush = SolidColor(c.brand),
-                    modifier = Modifier.weight(1f),
+                    modifier = Modifier.weight(1f).typingLayer(),
                     decorationBox = { inner ->
                         if (searchQuery.isEmpty()) {
-                            Text("搜索设置项（如：模型、权限、终端、备份）", style = MaterialTheme.typography.bodyMedium, color = c.faint, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            Text("搜索设置项（模型、液态玻璃、权限、终端、备份…）", style = ClearType.Body, color = cl.inkFaint, maxLines = 1, overflow = TextOverflow.Ellipsis)
                         }
                         inner()
                     },
@@ -559,12 +564,12 @@ fun SettingsScreen(
                 if (searchQuery.isNotEmpty()) {
                     Box(
                         Modifier
-                            .size(32.dp)
+                            .size(28.dp)
                             .clip(CircleShape)
-                            .clickable(role = Role.Button) { searchQuery = "" },
+                            .pressable(onClick = { searchQuery = "" }, role = Role.Button),
                         contentAlignment = Alignment.Center,
                     ) {
-                        Icon(Icons.Rounded.Close, "清空搜索", tint = c.sub, modifier = Modifier.size(16.dp))
+                        Icon(Icons.Rounded.Close, "清空搜索", tint = cl.inkSoft, modifier = Modifier.size(16.dp))
                     }
                 }
             }
@@ -576,8 +581,8 @@ fun SettingsScreen(
                     SettingsCard {
                         Text(
                             "没有找到与「$normalizedQuery」匹配的设置项",
-                            style = MaterialTheme.typography.bodyMedium,
-                            color = c.sub,
+                            style = ClearType.Body,
+                            color = cl.inkSoft,
                             modifier = Modifier.padding(vertical = 8.dp, horizontal = 4.dp),
                         )
                     }
@@ -594,7 +599,6 @@ fun SettingsScreen(
                     }
                 }
             } else {
-                // 顶部双列状态总览卡：高频配置一眼可见、一键直达
                 if (modelOn || assistantOn || workspacesOn) {
                     Row(
                         Modifier.fillMaxWidth(),
@@ -603,6 +607,7 @@ fun SettingsScreen(
                         if (modelOn) {
                             SettingsQuickTile(
                                 icon = Icons.Rounded.Api,
+                                accent = Candy.Sky,
                                 label = "当前模型",
                                 value = settings.model.ifBlank { provider.name },
                                 caption = provider.name,
@@ -613,6 +618,7 @@ fun SettingsScreen(
                         when {
                             workspacesOn -> SettingsQuickTile(
                                 icon = Icons.Rounded.Workspaces,
+                                accent = Candy.Grape,
                                 label = "当前工作区",
                                 value = currentWorkspaceName.ifBlank { "默认工作区" },
                                 caption = if (assistantOn) "助手：${settings.assistantName}" else themeSummary,
@@ -621,15 +627,16 @@ fun SettingsScreen(
                             )
                             assistantOn -> SettingsQuickTile(
                                 icon = Icons.Rounded.SmartToy,
+                                accent = Candy.Mint,
                                 label = "当前助手",
-                                value = settings.assistantName.ifBlank { "DSH" },
+                                value = settings.assistantName.ifBlank { "鲸歌" },
                                 caption = themeSummary,
                                 onClick = onOpenAssistant,
                                 modifier = Modifier.weight(1f),
                             )
                         }
                     }
-                    Spacer(Modifier.height(16.dp))
+                    Spacer(Modifier.height(14.dp))
                 }
 
                 sections.forEach { section ->
@@ -646,7 +653,6 @@ fun SettingsScreen(
                 }
             }
 
-            // M87-C：设置首页底部的插件行（settings.rows）。
             SlotDock("settings.rows", horizontalPadding = 0)
             Spacer(Modifier.height(20.dp))
         }
@@ -660,47 +666,45 @@ fun SettingsScreen(
 @Composable
 private fun SettingsQuickTile(
     icon: ImageVector,
+    accent: Color,
     label: String,
     value: String,
     caption: String,
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
-    val c = DshTheme2.colors
-    GlassSurface(
-        modifier = modifier,
-        shape = RoundedCornerShape(LiquidRadius.m),
-        level = LiquidLevel.Card,
-        onClick = onClick,
+    val cl = clear
+    WashPanel(
+        modifier = modifier.pressable(onClick = onClick),
+        shape = RoundedRectangle(22.dp),
     ) {
         Column(Modifier.fillMaxWidth().padding(14.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Box(
                     Modifier
-                        .size(26.dp)
-                        .clip(RoundedCornerShape(8.dp))
-                        .background(c.brand.copy(alpha = if (c.isDark) 0.18f else 0.12f)),
+                        .size(28.dp)
+                        .clip(RoundedRectangle(9.dp))
+                        .background(accent.copy(alpha = if (cl.dark) 0.24f else 0.16f)),
                     contentAlignment = Alignment.Center,
                 ) {
-                    Icon(icon, contentDescription = null, tint = c.brand, modifier = Modifier.size(15.dp))
+                    Icon(icon, contentDescription = null, tint = accent, modifier = Modifier.size(16.dp))
                 }
                 Spacer(Modifier.width(7.dp))
-                Text(label, style = MaterialTheme.typography.labelMedium, color = c.sub, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                Text(label, style = ClearType.Caption, color = cl.inkSoft, maxLines = 1, overflow = TextOverflow.Ellipsis)
             }
-            Spacer(Modifier.height(8.dp))
+            Spacer(Modifier.height(9.dp))
             Text(
                 value,
-                style = MaterialTheme.typography.titleSmall,
-                fontWeight = FontWeight.SemiBold,
-                color = c.text,
+                style = ClearType.BodyStrong,
+                color = cl.ink,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
             )
             Spacer(Modifier.height(2.dp))
             Text(
                 caption,
-                style = MaterialTheme.typography.labelSmall,
-                color = c.faint,
+                style = ClearType.Caption,
+                color = cl.inkFaint,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
             )

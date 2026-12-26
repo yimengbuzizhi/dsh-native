@@ -48,6 +48,7 @@ import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.KeyboardArrowRight
+import androidx.compose.material.icons.automirrored.rounded.Rule
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.ArrowUpward
 import androidx.compose.material.icons.rounded.AutoAwesome
@@ -65,7 +66,6 @@ import androidx.compose.material.icons.rounded.Memory
 import androidx.compose.material.icons.rounded.Notifications
 import androidx.compose.material.icons.rounded.OpenInFull
 import androidx.compose.material.icons.rounded.PhotoCamera
-import androidx.compose.material.icons.rounded.Rule
 import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material.icons.rounded.ScreenshotMonitor
 import androidx.compose.material.icons.rounded.Settings
@@ -73,6 +73,21 @@ import androidx.compose.material.icons.rounded.SwapHoriz
 import androidx.compose.material.icons.rounded.Stop
 import androidx.compose.material.icons.rounded.Tune
 import androidx.compose.material.icons.rounded.Widgets
+import xin.dshaa.ui.design.glass.Candy
+import xin.dshaa.ui.design.glass.Capsule
+import xin.dshaa.ui.design.glass.Feel
+import xin.dshaa.ui.design.glass.GlassCard
+import xin.dshaa.ui.design.glass.GlassChip
+import xin.dshaa.ui.design.glass.GlassCircle
+import xin.dshaa.ui.design.glass.GlassPill
+import xin.dshaa.ui.design.glass.GlassSheet
+import xin.dshaa.ui.design.glass.GlassSlider
+import xin.dshaa.ui.design.glass.GlassToggle
+import xin.dshaa.ui.design.glass.RoundedRectangle
+import xin.dshaa.ui.design.glass.clear
+import xin.dshaa.ui.design.glass.flatWash
+import xin.dshaa.ui.design.glass.pressable
+import xin.dshaa.ui.design.glass.typingLayer
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Icon
@@ -510,6 +525,7 @@ fun ChatComposer(
                             .weight(1f)
                             .heightIn(min = 40.dp)
                             .padding(vertical = if (liquidUi) 5.dp else 6.dp)
+                            .typingLayer()
                             .onFocusChanged { inputFocused.value = it.isFocused }
                             .focusRequester(inputFocus),
                         textStyle = if (liquidUi) {
@@ -541,10 +557,10 @@ fun ChatComposer(
                     )
                     Spacer(Modifier.width(4.dp))
                     Box(
-                        Modifier.size(30.dp).clip(CircleShape).clickable { fullscreen = true },
+                        Modifier.size(30.dp).clip(CircleShape).pressable({ fullscreen = true }, pressedScale = 0.88f),
                         contentAlignment = Alignment.Center,
                     ) {
-                        Icon(Icons.Rounded.OpenInFull, "全屏编辑", tint = c.faint, modifier = Modifier.size(17.dp))
+                        Icon(Icons.Rounded.OpenInFull, "全屏编辑", tint = c.faint, modifier = Modifier.size(16.dp))
                     }
                 }
 
@@ -576,47 +592,64 @@ fun ChatComposer(
                         (if (capabilities.inputSettings) 38 else 0) + (if (capabilities.attachments) 38 else 0)
                     val pillMax = (maxWidth - controlWidth.dp).coerceAtLeast(88.dp)
                     Row(verticalAlignment = Alignment.CenterVertically) {
-                        if (model.isNotBlank()) Row(
-                            Modifier
-                                // 注意：**不能**再给 weight —— 与右侧 Spacer(weight(1f)) 平分空间后
-                                // 模型名会被截成「d…」（用户 22:24 截图）。靠 pillMax 控宽即可。
-                                .widthIn(max = pillMax)
-                                .then(
-                                    if (liquidUi) {
-                                        // 设计稿 .model-pill：34dp 高、11dp 圆角、无描边、品牌色 chevron
-                                        Modifier
-                                            .heightIn(min = 34.dp)
-                                            .clip(RoundedCornerShape(11.dp))
-                                            .background(c.surfaceAlt)
-                                    } else {
-                                        // 0.3.5：12dp 圆角 + line 描边
-                                        Modifier
-                                            .clip(RoundedCornerShape(12.dp))
-                                            .background(c.surfaceAlt)
-                                            .border(1.dp, c.line, RoundedCornerShape(12.dp))
-                                    },
-                                )
-                                .clickable(enabled = capabilities.modelSettings) { modelSheet = true }
-                                .padding(horizontal = if (liquidUi) 11.dp else 9.dp, vertical = if (liquidUi) 6.dp else 7.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                        ) {
-                            Text(
-                                model,
-                                style = if (liquidUi) MaterialTheme.typography.labelMedium else MaterialTheme.typography.labelLarge,
-                                fontSize = if (liquidUi) 12.5.sp else MaterialTheme.typography.labelLarge.fontSize,
-                                fontWeight = FontWeight.Medium,
-                                color = if (liquidUi) c.sub else c.text,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                                modifier = Modifier.weight(1f, fill = false),
-                            )
-                            if (capabilities.modelSettings) Spacer(Modifier.width(3.dp))
-                            if (capabilities.modelSettings) Icon(
-                                Icons.Rounded.KeyboardArrowDown,
-                                "模型设置",
-                                tint = if (liquidUi) c.brand else c.faint,
-                                modifier = Modifier.size(if (liquidUi) 14.dp else 15.dp),
-                            )
+                        if (model.isNotBlank()) {
+                            if (liquidUi) {
+                                GlassChip(
+                                    onClick = { if (capabilities.modelSettings) modelSheet = true },
+                                    modifier = Modifier.widthIn(max = pillMax),
+                                    height = 34.dp,
+                                    contentPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = 11.dp),
+                                    horizontalArrangement = Arrangement.spacedBy(3.dp, Alignment.CenterHorizontally),
+                                    label = "模型设置",
+                                ) {
+                                    Text(
+                                        model,
+                                        style = MaterialTheme.typography.labelMedium,
+                                        fontSize = 12.5.sp,
+                                        fontWeight = FontWeight.Medium,
+                                        color = c.text,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                        modifier = Modifier.weight(1f, fill = false),
+                                    )
+                                    if (capabilities.modelSettings) {
+                                        Icon(
+                                            Icons.Rounded.KeyboardArrowDown,
+                                            null,
+                                            tint = c.brand,
+                                            modifier = Modifier.size(14.dp),
+                                        )
+                                    }
+                                }
+                            } else {
+                                Row(
+                                    Modifier
+                                        .widthIn(max = pillMax)
+                                        .clip(RoundedCornerShape(12.dp))
+                                        .background(c.surfaceAlt)
+                                        .border(1.dp, c.line, RoundedCornerShape(12.dp))
+                                        .clickable(enabled = capabilities.modelSettings) { modelSheet = true }
+                                        .padding(horizontal = 9.dp, vertical = 7.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                ) {
+                                    Text(
+                                        model,
+                                        style = MaterialTheme.typography.labelLarge,
+                                        fontWeight = FontWeight.Medium,
+                                        color = c.text,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                        modifier = Modifier.weight(1f, fill = false),
+                                    )
+                                    if (capabilities.modelSettings) Spacer(Modifier.width(3.dp))
+                                    if (capabilities.modelSettings) Icon(
+                                        Icons.Rounded.KeyboardArrowDown,
+                                        "模型设置",
+                                        tint = c.faint,
+                                        modifier = Modifier.size(15.dp),
+                                    )
+                                }
+                            }
                         }
                         Spacer(Modifier.weight(1f))
                         // M76：上下文圆环（照 DSH ContextMeter）——放在模型 pill 与输入设置之间
@@ -645,17 +678,20 @@ fun ChatComposer(
             }
         }
         if (liquidUi) {
-            Box(
+            val g = clear
+            GlassCard(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(8.dp)
+                    .padding(horizontal = 4.dp, vertical = 4.dp)
                     .focusRings(
                         focused = inputFocused.value,
-                        shape = RoundedCornerShape(24.dp),
-                        inner = c.brand.copy(alpha = 0.52f),
-                        outer = c.brand.copy(alpha = if (c.isDark) 0.13f else 0.12f),
-                    )
-                    .liquidGlass(shape = RoundedCornerShape(24.dp), level = LiquidLevel.Panel),
+                        shape = RoundedRectangle(26.dp),
+                        inner = c.brand.copy(alpha = 0.55f),
+                        outer = c.brand.copy(alpha = if (c.isDark) 0.16f else 0.14f),
+                    ),
+                shape = RoundedRectangle(26.dp),
+                wash = g.glass,
+                blur = 14.dp,
             ) {
                 cardBody()
             }
@@ -781,17 +817,12 @@ fun ChatComposer(
                                 Spacer(Modifier.weight(1f))
                                 Text(effortLabel, style = MaterialTheme.typography.labelSmall, color = c.brandBright)
                             }
-                            Slider(
+                            GlassSlider(
                                 value = index.toFloat(),
-                                onValueChange = { v -> onSetReasoningEffort(efforts[v.toInt().coerceIn(0, 2)]) },
-                                valueRange = 0f..2f,
-                                steps = 1,
-                                colors = SliderDefaults.colors(
-                                    thumbColor = c.brand,
-                                    activeTrackColor = c.brand,
-                                    inactiveTrackColor = c.line,
-                                ),
-                                modifier = Modifier.fillMaxWidth().height(30.dp),
+                                onChange = { v -> onSetReasoningEffort(efforts[v.roundToInt().coerceIn(0, 2)]) },
+                                range = 0f..2f,
+                                accent = c.brand,
+                                modifier = Modifier.fillMaxWidth().padding(vertical = 4.dp),
                             )
                             Row(Modifier.fillMaxWidth()) {
                                 Text("低", style = MaterialTheme.typography.labelSmall, color = c.faint)
@@ -934,7 +965,7 @@ fun ChatComposer(
                 title = "工具",
                 value = if (approvalMode == "auto") "允许" else "询问",
                 expanded = toolsMenuOpen,
-                icon = Icons.Rounded.Rule,
+                icon = Icons.AutoMirrored.Rounded.Rule,
                 onToggle = { toolsMenuOpen = !toolsMenuOpen },
             )
             ComposerMenuExpansion(toolsMenuOpen) {
@@ -1579,37 +1610,34 @@ private fun ComposerIconButton(
 ) {
     val c = DshTheme2.colors
     val liquidUi = DshTheme2.liquidEnabled
-    Box(
-        if (liquidUi) {
-            // 设计稿 .ico / .bar-ico：36dp、圆角 11dp、按下缩到 .92
-            Modifier
-                .size(36.dp)
-                .clip(RoundedCornerShape(11.dp))
-                .liquidClickable(scale = 0.92f, onClick = onClick)
-        } else {
-            // 0.3.5：36dp 圆形点击区
-            Modifier.size(36.dp).clip(CircleShape).clickable(onClick = onClick)
-        },
-        contentAlignment = Alignment.Center,
-    ) {
-        Icon(icon, label, tint = if (active) c.brand else c.sub, modifier = Modifier.size(if (liquidUi) 19.dp else 21.dp))
+    if (liquidUi) {
+        GlassCircle(
+            onClick = onClick,
+            size = 36.dp,
+            tint = if (active) c.brand else Color.Unspecified,
+            label = label,
+        ) {
+            Icon(icon, null, tint = if (active) Color.White else c.text, modifier = Modifier.size(18.dp))
+        }
+    } else {
+        Box(
+            Modifier.size(36.dp).clip(CircleShape).clickable(onClick = onClick),
+            contentAlignment = Alignment.Center,
+        ) {
+            Icon(icon, label, tint = if (active) c.brand else c.sub, modifier = Modifier.size(21.dp))
+        }
     }
 }
 
 /**
- * 发送圆钮：Operit `.agent-action-orb`（36dp）+ 外面 44dp 的进度环。
- * 生成中转一圈，比「按钮变个 Stop 图标」更容易看出「还在跑」。
- *
- * 对比度守则（用户 2026-11-20：「输入文字后发送按钮是白的，跟背景分不出来」）：
- * - 可发送：`brand` 实底 + 白色图标 + 一圈内亮边——在浅色玻璃上和深色玻璃上都是「一个蓝圆」。
- * - 不可发送：不再用 `line2` 那种 4% 的淡淡一层（等于没有），改成 16% 的冷灰实底 + 1dp 描边，
- *   图标用 `sub` 本色；也就是「看得见但明显不能按」。
+ * 发送圆钮：Artefact [GlassCircle] 糖果液态按钮 + 外环流式进度弧。
  */
 @Composable
 private fun SendOrb(streaming: Boolean, enabled: Boolean, onClick: () -> Unit) {
     val c = DshTheme2.colors
     val liquidUi = DshTheme2.liquidEnabled
     val active = streaming || enabled
+    val accent = if (streaming) Candy.Tomato else c.brand
     Box(Modifier.size(44.dp), contentAlignment = Alignment.Center) {
         if (streaming) {
             val transition = rememberInfiniteTransition(label = "send-orb")
@@ -1624,8 +1652,7 @@ private fun SendOrb(streaming: Boolean, enabled: Boolean, onClick: () -> Unit) {
                 val d = size.minDimension - stroke
                 val topLeft = Offset((size.width - d) / 2f, (size.height - d) / 2f)
                 drawArc(
-                    // 0.3.5 用 line2 画底环；玻璃上一片淡白看不见，换成 20% sub
-                    color = if (liquidUi) c.sub.copy(alpha = 0.20f) else c.line2,
+                    color = if (liquidUi) c.sub.copy(alpha = 0.22f) else c.line2,
                     startAngle = 0f,
                     sweepAngle = 360f,
                     useCenter = false,
@@ -1634,9 +1661,9 @@ private fun SendOrb(streaming: Boolean, enabled: Boolean, onClick: () -> Unit) {
                     style = Stroke(width = stroke),
                 )
                 drawArc(
-                    color = c.brand,
+                    color = accent,
                     startAngle = angleState.value - 90f,
-                    sweepAngle = 96f,
+                    sweepAngle = 104f,
                     useCenter = false,
                     topLeft = topLeft,
                     size = Size(d, d),
@@ -1644,21 +1671,24 @@ private fun SendOrb(streaming: Boolean, enabled: Boolean, onClick: () -> Unit) {
                 )
             }
         }
-        Box(
-            if (liquidUi) {
-                Modifier
-                    .size(36.dp)
-                    // 设计稿 .send：36dp 正圆、accent 实底 + on-accent 图标、按下 .88。
-                    .clip(CircleShape)
-                    .background(if (active) c.brand else c.sub.copy(alpha = 0.16f))
-                    .border(
-                        width = 1.dp,
-                        color = if (active) Color.White.copy(alpha = 0.22f) else c.sub.copy(alpha = 0.30f),
-                        shape = CircleShape,
-                    )
-                    .liquidClickable(enabled = active, scale = 0.88f, onClick = onClick)
-            } else {
-                // 0.3.5：品牌实底圆形按钮（渐变）+ 白图标；不可发送时 line2 灰底
+        if (liquidUi) {
+            GlassCircle(
+                onClick = { if (active) onClick() },
+                size = 38.dp,
+                tint = if (active) accent else Color.Unspecified,
+                solid = active,
+                label = if (streaming) "停止" else "发送",
+                tap = if (active) Feel.Confirm else null,
+            ) {
+                Icon(
+                    if (streaming) Icons.Rounded.Stop else Icons.Rounded.ArrowUpward,
+                    null,
+                    tint = if (active) Color.White else c.sub.copy(alpha = 0.65f),
+                    modifier = Modifier.size(19.dp),
+                )
+            }
+        } else {
+            Box(
                 Modifier
                     .size(36.dp)
                     .clip(CircleShape)
@@ -1666,66 +1696,38 @@ private fun SendOrb(streaming: Boolean, enabled: Boolean, onClick: () -> Unit) {
                         if (active) Brush.linearGradient(listOf(c.brandBright, c.brand))
                         else Brush.linearGradient(listOf(c.line2, c.line2)),
                     )
-                    .clickable(enabled = active, onClick = onClick)
-            },
-            contentAlignment = Alignment.Center,
-        ) {
-            Icon(
-                if (streaming) Icons.Rounded.Stop else Icons.Rounded.ArrowUpward,
-                if (streaming) "停止" else "发送",
-                tint = if (active) Color.White else if (liquidUi) c.sub else c.faint,
-                modifier = Modifier.size(19.dp),
-            )
+                    .clickable(enabled = active, onClick = onClick),
+                contentAlignment = Alignment.Center,
+            ) {
+                Icon(
+                    if (streaming) Icons.Rounded.Stop else Icons.Rounded.ArrowUpward,
+                    if (streaming) "停止" else "发送",
+                    tint = if (active) Color.White else c.faint,
+                    modifier = Modifier.size(19.dp),
+                )
+            }
         }
     }
 }
 
-/** 面板骨架：圆角 22dp 的底部卡片（Operit 的 agent popup 也是同一层）。 */
+/** 面板骨架：升级为 Artefact 液态玻璃 [GlassSheet]（真实背景折射 + 橡皮筋拖拽 + 惯性轻甩关闭）。 */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 private fun ModalSheet(onDismiss: () -> Unit, content: @Composable () -> Unit) {
     val c = DshTheme2.colors
     val liquidUi = DshTheme2.liquidEnabled
-    val liquid = LocalLiquidTokens.current
-    // 设计稿 .sheet：max-height 82vh、padding 8/16/18、顶部 36×4 抓手
-    val maxH = (LocalConfiguration.current.screenHeightDp * 0.82f).dp
-    val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
     if (liquidUi) {
-        ModalBottomSheet(
-            onDismissRequest = onDismiss,
-            sheetState = sheetState,
-            // 设计稿：面板是「实底玻璃」——--glass-solid 打底再叠玻璃层，避免透出下一级内容
-            containerColor = liquid.panelBase,
-            scrimColor = Color.Black.copy(alpha = if (liquid.isDark) 0.46f else 0.30f),
-            shape = RoundedCornerShape(topStart = LiquidRadius.xl, topEnd = LiquidRadius.xl),
-            dragHandle = {
-                Box(
-                    Modifier
-                        .fillMaxWidth()
-                        .padding(top = 8.dp, bottom = 2.dp),
-                    contentAlignment = Alignment.Center,
-                ) {
-                    Box(
-                        Modifier
-                            .size(width = 36.dp, height = 4.dp)
-                            .clip(RoundedCornerShape(2.dp))
-                            .background(c.faint.copy(alpha = 0.55f)),
-                    )
-                }
-            },
-        ) {
+        GlassSheet(onDismiss = onDismiss, maxHeightFraction = 0.84f) {
             Column(
                 Modifier
                     .fillMaxWidth()
-                    .heightIn(max = maxH)
-                    .padding(horizontal = 16.dp)
-                    .padding(bottom = 18.dp),
+                    .padding(horizontal = 18.dp, vertical = 4.dp),
             ) {
                 content()
             }
         }
     } else {
-        // 0.3.5：surface 实底、22dp 顶圆角、系统默认抓手、20dp 横边距
+        val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
         ModalBottomSheet(
             onDismissRequest = onDismiss,
             sheetState = sheetState,
@@ -1808,7 +1810,7 @@ private fun MenuDivider() {
     )
 }
 
-/** 面板里的一行开关（标题 + 说明 + Switch）。 */
+/** 面板里的一行开关（标题 + 说明 + 液态玻璃 GlassToggle）。 */
 @Composable
 private fun SheetToggleRow(
     title: String,
@@ -1820,35 +1822,27 @@ private fun SheetToggleRow(
     Row(
         Modifier
             .fillMaxWidth()
-            .heightIn(min = 42.dp)
-            .clip(RoundedCornerShape(12.dp))
-            .clickable { onCheckedChange(!checked) }
-            .padding(horizontal = 8.dp, vertical = 7.dp),
+            .heightIn(min = 46.dp)
+            .clip(RoundedRectangle(14.dp))
+            .pressable({ onCheckedChange(!checked) }, pressedScale = 0.98f, feel = null)
+            .padding(horizontal = 10.dp, vertical = 8.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Column(Modifier.weight(1f)) {
-            Text(title, style = MaterialTheme.typography.bodyMedium, color = c.text)
+            Text(title, style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.Medium, color = c.text)
             Spacer(Modifier.height(2.dp))
             Text(subtitle, style = MaterialTheme.typography.labelSmall, color = c.faint)
         }
         Spacer(Modifier.width(10.dp))
-        Switch(
+        GlassToggle(
             checked = checked,
-            onCheckedChange = onCheckedChange,
-            modifier = Modifier.scale(0.85f),
-            colors = SwitchDefaults.colors(
-                checkedThumbColor = Color.White,
-                checkedTrackColor = c.brand,
-                checkedBorderColor = c.brand,
-                uncheckedThumbColor = Color.White,
-                uncheckedTrackColor = c.line,
-                uncheckedBorderColor = c.line,
-            ),
+            onChange = onCheckedChange,
+            accent = c.brand,
         )
     }
 }
 
-/** 面板里的一行动作（图标 + 标题/说明 + 右箭头）。 */
+/** 面板里的一行动作（糖果方圆图标 + 标题/说明 + 右箭头 + 果冻按压）。 */
 @Composable
 private fun SheetActionRow(
     icon: ImageVector,
@@ -1861,17 +1855,26 @@ private fun SheetActionRow(
     Row(
         Modifier
             .fillMaxWidth()
-            .clip(RoundedCornerShape(12.dp))
-            .clickable(enabled = enabled, onClick = onClick)
-            .padding(horizontal = 10.dp, vertical = 11.dp),
+            .clip(RoundedRectangle(14.dp))
+            .pressable(onClick, enabled = enabled, pressedScale = 0.97f)
+            .padding(horizontal = 10.dp, vertical = 10.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        Icon(icon, null, tint = if (enabled) c.brand else c.faint, modifier = Modifier.size(18.dp))
+        Box(
+            Modifier
+                .size(34.dp)
+                .clip(RoundedRectangle(11.dp))
+                .background((if (enabled) c.brand else c.faint).copy(alpha = if (c.isDark) 0.22f else 0.13f)),
+            contentAlignment = Alignment.Center,
+        ) {
+            Icon(icon, null, tint = if (enabled) c.brand else c.faint, modifier = Modifier.size(18.dp))
+        }
         Spacer(Modifier.width(12.dp))
         Column(Modifier.weight(1f)) {
             Text(
                 title,
                 style = MaterialTheme.typography.bodyMedium,
+                fontWeight = FontWeight.Medium,
                 color = if (enabled) c.text else c.faint,
             )
             if (subtitle.isNotBlank()) {
@@ -1919,16 +1922,25 @@ private fun SheetValueRow(
     Row(
         Modifier
             .fillMaxWidth()
-            .clip(RoundedCornerShape(12.dp))
-            .clickable(onClick = onClick)
-            .padding(horizontal = 10.dp, vertical = 11.dp),
+            .clip(RoundedRectangle(14.dp))
+            .pressable(onClick, pressedScale = 0.97f)
+            .padding(horizontal = 10.dp, vertical = 10.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        Icon(icon, null, tint = c.brand, modifier = Modifier.size(18.dp))
+        Box(
+            Modifier
+                .size(32.dp)
+                .clip(RoundedRectangle(10.dp))
+                .background(c.brand.copy(alpha = if (c.isDark) 0.22f else 0.13f)),
+            contentAlignment = Alignment.Center,
+        ) {
+            Icon(icon, null, tint = c.brand, modifier = Modifier.size(17.dp))
+        }
         Spacer(Modifier.width(12.dp))
         Text(
             title,
             style = MaterialTheme.typography.bodyMedium,
+            fontWeight = FontWeight.Medium,
             color = c.text,
             modifier = Modifier.weight(1f),
         )
@@ -1956,15 +1968,16 @@ private fun EffortPill(label: String, selected: Boolean, onClick: () -> Unit) {
     val c = DshTheme2.colors
     Box(
         Modifier
-            .clip(RoundedCornerShape(9.dp))
-            .background(if (selected) c.brand else c.surfaceAlt)
-            .border(1.dp, if (selected) c.brand else c.line, RoundedCornerShape(9.dp))
-            .clickable(onClick = onClick)
-            .padding(horizontal = 10.dp, vertical = 5.dp),
+            .clip(Capsule)
+            .background(if (selected) c.brand else c.surfaceAlt.copy(alpha = 0.7f))
+            .border(1.dp, if (selected) c.brand else c.line, Capsule)
+            .pressable(onClick, pressedScale = 0.92f)
+            .padding(horizontal = 12.dp, vertical = 6.dp),
     ) {
         Text(
             label,
             style = MaterialTheme.typography.labelMedium,
+            fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
             color = if (selected) Color.White else c.sub,
         )
     }
@@ -1982,9 +1995,9 @@ private fun PermissionChoiceRow(
     Row(
         Modifier
             .fillMaxWidth()
-            .clip(RoundedCornerShape(12.dp))
-            .background(if (selected) c.brand.copy(alpha = 0.10f) else Color.Transparent)
-            .clickable(onClick = onClick)
+            .clip(RoundedRectangle(14.dp))
+            .background(if (selected) c.brand.copy(alpha = 0.13f) else Color.Transparent)
+            .pressable(onClick, pressedScale = 0.97f)
             .padding(horizontal = 10.dp, vertical = 11.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
@@ -1992,6 +2005,7 @@ private fun PermissionChoiceRow(
             Text(
                 title,
                 style = MaterialTheme.typography.bodyMedium,
+                fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
                 color = if (selected) c.brandBright else c.text,
             )
             Spacer(Modifier.height(2.dp))
@@ -2043,9 +2057,9 @@ private fun FullscreenEditor(
                     modifier = Modifier
                         .weight(1f)
                         .fillMaxWidth()
-                        .clip(RoundedCornerShape(16.dp))
-                        .background(c.surface)
-                        .padding(14.dp)
+                        .typingLayer()
+                        .flatWash(RoundedRectangle(20.dp))
+                        .padding(16.dp)
                         .focusRequester(focus),
                     textStyle = TextStyle(color = c.text, fontSize = MaterialTheme.typography.bodyLarge.fontSize),
                     cursorBrush = SolidColor(c.brand),

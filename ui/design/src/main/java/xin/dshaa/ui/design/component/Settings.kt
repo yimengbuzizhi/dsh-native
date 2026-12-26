@@ -29,12 +29,14 @@ import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.KeyboardArrowRight
 import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.ExpandLess
 import androidx.compose.material.icons.rounded.ExpandMore
 import androidx.compose.material.icons.rounded.Info
 import androidx.compose.material.icons.rounded.KeyboardArrowDown
-import androidx.compose.material.icons.rounded.KeyboardArrowRight
+import xin.dshaa.ui.design.glass.Fluid
+import xin.dshaa.ui.design.glass.flatWash
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
@@ -59,6 +61,14 @@ import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import xin.dshaa.ui.design.glass.Candy
+import xin.dshaa.ui.design.glass.ClearType
+import xin.dshaa.ui.design.glass.GlassToggle
+import xin.dshaa.ui.design.glass.RoundedRectangle
+import xin.dshaa.ui.design.glass.WashPanel
+import xin.dshaa.ui.design.glass.clear
+import xin.dshaa.ui.design.glass.pressable
+import xin.dshaa.ui.design.glass.typingLayer
 import xin.dshaa.ui.design.theme.DshTheme2
 import xin.dshaa.ui.design.theme.LiquidLevel
 import xin.dshaa.ui.design.theme.LiquidRadius
@@ -85,31 +95,44 @@ fun SettingsSectionHeader(
 ) {
     val c = DshTheme2.colors
     Row(
-        modifier = modifier.fillMaxWidth().padding(horizontal = 4.dp, vertical = 4.dp),
+        modifier = modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 6.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        Icon(icon, contentDescription = null, tint = c.brand, modifier = Modifier.size(18.dp))
+        Icon(icon, contentDescription = null, tint = c.brand, modifier = Modifier.size(16.dp))
         Spacer(Modifier.width(7.dp))
-        Text(title, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold, color = c.sub)
+        Text(title, style = ClearType.Eyebrow, color = c.sub)
     }
 }
 
-/** 一个「设置卡」：统一玻璃/卡片外壳（圆角 LiquidRadius.m，紧凑内边距与行间距）。 */
+/** 一个「设置卡」：Artefact 统一 WashPanel 液态玻璃容器（24dp 圆角 + 真实折射 + 自动对比度雾面）。 */
 @Composable
 fun SettingsCard(
     modifier: Modifier = Modifier,
     content: @Composable ColumnScope.() -> Unit,
 ) {
-    GlassSurface(
-        modifier = modifier.fillMaxWidth().padding(top = 4.dp),
-        shape = RoundedCornerShape(LiquidRadius.m),
-        level = LiquidLevel.Card,
-    ) {
-        Column(
-            Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
-            verticalArrangement = Arrangement.spacedBy(6.dp),
-            content = content,
-        )
+    if (DshTheme2.liquidEnabled) {
+        WashPanel(
+            modifier = modifier.fillMaxWidth().padding(top = 4.dp),
+            shape = RoundedRectangle(24.dp),
+        ) {
+            Column(
+                Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+                verticalArrangement = Arrangement.spacedBy(6.dp),
+                content = content,
+            )
+        }
+    } else {
+        GlassSurface(
+            modifier = modifier.fillMaxWidth().padding(top = 4.dp),
+            shape = RoundedRectangle(20.dp),
+            level = LiquidLevel.Card,
+        ) {
+            Column(
+                Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+                verticalArrangement = Arrangement.spacedBy(6.dp),
+                content = content,
+            )
+        }
     }
 }
 
@@ -156,13 +179,17 @@ fun SettingsTextField(
     footerActions: (@Composable () -> Unit)? = null,
 ) {
     val c = DshTheme2.colors
-    Surface(
-        modifier = modifier
-            .fillMaxWidth()
-            .then(if (onClick != null) Modifier.clickable { onClick() } else Modifier),
-        shape = RoundedCornerShape(10.dp),
-        color = c.surfaceAlt.wash(if (c.isDark) 0.55f else 0.75f),
-    ) {
+    val rowMod = modifier
+        .fillMaxWidth()
+        .then(
+            if (DshTheme2.liquidEnabled) {
+                Modifier.flatWash(RoundedRectangle(16.dp), tint = clear.glass)
+            } else {
+                Modifier.clip(RoundedCornerShape(10.dp)).background(c.surfaceAlt.wash(if (c.isDark) 0.55f else 0.75f))
+            },
+        )
+        .then(if (onClick != null) Modifier.pressable(onClick, pressedScale = 0.98f) else Modifier)
+    Box(modifier = rowMod) {
         Column(Modifier.padding(12.dp)) {
             Text(title, style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.Medium, color = c.text)
             if (subtitle != null) {
@@ -194,6 +221,7 @@ fun SettingsTextField(
                         cursorBrush = androidx.compose.ui.graphics.SolidColor(c.brand),
                         modifier = Modifier
                             .fillMaxWidth()
+                            .typingLayer()
                             .then(
                                 if (collapsedMaxHeight != null && !singleLine) {
                                     Modifier.heightIn(max = collapsedMaxHeight)
@@ -256,8 +284,13 @@ fun SettingsSelectorRow(
     Box(
         modifier = modifier
             .fillMaxWidth()
-            .clip(RoundedCornerShape(LiquidRadius.xs))
-            .background(c.surfaceAlt)
+            .then(
+                if (DshTheme2.liquidEnabled) {
+                    Modifier.flatWash(RoundedRectangle(14.dp), tint = clear.glass)
+                } else {
+                    Modifier.clip(RoundedCornerShape(LiquidRadius.xs)).background(c.surfaceAlt)
+                },
+            )
             .liquidClickable(enabled = enabled) { onClick() },
     ) {
         Row(
@@ -424,8 +457,13 @@ fun SettingsSwitchRow(
     Box(
         modifier = modifier
             .fillMaxWidth()
-            .clip(RoundedCornerShape(LiquidRadius.xs))
-            .background(c.surfaceAlt),
+            .then(
+                if (DshTheme2.liquidEnabled) {
+                    Modifier.flatWash(RoundedRectangle(14.dp), tint = clear.glass)
+                } else {
+                    Modifier.clip(RoundedCornerShape(LiquidRadius.xs)).background(c.surfaceAlt)
+                },
+            ),
     ) {
         Row(
             Modifier.fillMaxWidth().padding(12.dp),
@@ -444,19 +482,28 @@ fun SettingsSwitchRow(
                     Text(subtitle, style = MaterialTheme.typography.bodySmall, color = c.sub)
                 }
             }
-            Spacer(Modifier.width(8.dp))
-            Switch(
-                checked = checked,
-                onCheckedChange = onCheckedChange,
-                enabled = enabled,
-                colors = SwitchDefaults.colors(
-                    checkedThumbColor = c.onHero,
-                    checkedTrackColor = c.brand,
-                    uncheckedThumbColor = c.faint,
-                    uncheckedTrackColor = c.line,
-                    uncheckedBorderColor = c.line,
-                ),
-            )
+            Spacer(Modifier.width(10.dp))
+            if (DshTheme2.liquidEnabled) {
+                GlassToggle(
+                    checked = checked,
+                    onChange = onCheckedChange,
+                    enabled = enabled,
+                    accent = c.brand,
+                )
+            } else {
+                Switch(
+                    checked = checked,
+                    onCheckedChange = onCheckedChange,
+                    enabled = enabled,
+                    colors = SwitchDefaults.colors(
+                        checkedThumbColor = c.onHero,
+                        checkedTrackColor = c.brand,
+                        uncheckedThumbColor = c.faint,
+                        uncheckedTrackColor = c.line,
+                        uncheckedBorderColor = c.line,
+                    ),
+                )
+            }
         }
     }
 }
@@ -531,7 +578,7 @@ fun SettingsNavRow(
         }
         Spacer(Modifier.width(8.dp))
         trailing?.invoke() ?: Icon(
-            Icons.Rounded.KeyboardArrowRight,
+            Icons.AutoMirrored.Rounded.KeyboardArrowRight,
             contentDescription = null,
             tint = c.faint,
             modifier = Modifier.size(18.dp),
@@ -539,7 +586,7 @@ fun SettingsNavRow(
     }
 }
 
-/** 可折叠卡片（Operit 的「上下文设置 / 思考配置 / 模型参数设置」都是这个）。 */
+/** 可折叠卡片（Artefact WashPanel + UIKit 弹簧曲线展开）。 */
 @Composable
 fun CollapsibleSettingsCard(
     icon: ImageVector,
@@ -551,20 +598,24 @@ fun CollapsibleSettingsCard(
     content: @Composable ColumnScope.() -> Unit,
 ) {
     val c = DshTheme2.colors
-    GlassSurface(
-        modifier = modifier.fillMaxWidth().padding(top = 4.dp),
-        shape = RoundedCornerShape(LiquidRadius.m),
-        level = LiquidLevel.Card,
-    ) {
-        Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+    SettingsCard(modifier = modifier) {
+        Column(Modifier.padding(4.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
             Row(
-                Modifier.fillMaxWidth().clip(RoundedCornerShape(8.dp)).liquidClickable { onToggle() },
+                Modifier.fillMaxWidth().clip(RoundedRectangle(12.dp)).liquidClickable { onToggle() }.padding(horizontal = 4.dp, vertical = 4.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                Icon(icon, contentDescription = null, tint = c.brand, modifier = Modifier.size(22.dp))
-                Spacer(Modifier.width(8.dp))
+                Box(
+                    Modifier
+                        .size(32.dp)
+                        .clip(RoundedRectangle(10.dp))
+                        .background(c.brand.copy(alpha = if (c.isDark) 0.22f else 0.12f)),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Icon(icon, contentDescription = null, tint = c.brand, modifier = Modifier.size(18.dp))
+                }
+                Spacer(Modifier.width(10.dp))
                 Column(Modifier.weight(1f)) {
-                    Text(title, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold, color = c.text)
+                    Text(title, style = ClearType.BodyStrong, color = c.text)
                     if (subtitle != null) {
                         Text(subtitle, style = MaterialTheme.typography.bodySmall, color = c.sub, maxLines = 2, overflow = TextOverflow.Ellipsis)
                     }
@@ -577,10 +628,10 @@ fun CollapsibleSettingsCard(
             }
             AnimatedVisibility(
                 visible = expanded,
-                enter = expandVertically(tween(180)) + fadeIn(tween(140)),
-                exit = shrinkVertically(tween(160)) + fadeOut(tween(100)),
+                enter = expandVertically(Fluid.quick()) + fadeIn(Fluid.fade()),
+                exit = shrinkVertically(Fluid.quick()) + fadeOut(Fluid.fade()),
             ) {
-                Column(verticalArrangement = Arrangement.spacedBy(12.dp)) { content() }
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) { content() }
             }
         }
     }

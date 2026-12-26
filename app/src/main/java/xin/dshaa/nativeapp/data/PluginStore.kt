@@ -320,6 +320,7 @@ class PluginStore(private val context: Context) {
                 missingServices = run.missingServices,
                 effects = run.effects,
                 subscriptions = run.subscriptions,
+                webRoutes = run.webRoutes,
             )
         }
         registry.upsert(updated)
@@ -508,8 +509,8 @@ class PluginStore(private val context: Context) {
             error = run.error,
             installedAt = System.currentTimeMillis(),
             permissions = manifest.permissions,
-            // 导入时只自动给「工作区文件 / 界面」这类非危险能力；网络和 shell 等用户逐项确认。
-            grantedPermissions = PluginPermissions.autoGrants(PluginPermissions.parseAll(manifest.permissions)).toList(),
+            // 导入时只自动给安全能力；官方 DSH 包未显式写 permissions 时额外放行标准 DSH 运行权限（SSRF 拦截照常生效）。
+            grantedPermissions = PluginPermissions.autoGrantsForManifest(manifest).toList(),
             configSchema = configSchema,
             config = config,
             configDefaults = configDefaults,
@@ -544,6 +545,7 @@ class PluginStore(private val context: Context) {
             missingServices = run.missingServices,
             effects = run.effects,
             subscriptions = run.subscriptions,
+            webRoutes = run.webRoutes,
         )
         require(registryFile.canonicalFile.parentFile == context.filesDir.canonicalFile && registryFile.canonicalFile.name == "plugins.json") {
             "插件清单路径异常"
@@ -563,8 +565,10 @@ class PluginStore(private val context: Context) {
         }
         val suffix = when {
             run.error != null -> "；试运行报错（见详情）"
-            run.tools.isEmpty() -> "；没有注册工具（可能只是 hook 插件）"
-            else -> "；注册 ${run.tools.size} 个工具：" + run.tools.take(3).joinToString("、") { it.name }
+            run.tools.isNotEmpty() -> "；注册 ${run.tools.size} 个工具：" + run.tools.take(3).joinToString("、") { it.name }
+            run.webRoutes.isNotEmpty() -> "；注册 ${run.webRoutes.size} 条 Web 路由：" + run.webRoutes.take(3).joinToString("、")
+            manifest.clientUi -> "；带原生客户端 UI（dsh.client）"
+            else -> "；没有注册工具（可能只是 hook 插件）"
         } + if (bundle != null && bundle.children.isNotEmpty()) {
             "；组合包 insert ${bundle.children.size} 个子插件"
         } else {

@@ -133,7 +133,7 @@ object PluginModule {
                     }
                 }
 
-                line.startsWith("export {") -> {
+                line.startsWith("export {") || line.startsWith("export{") -> {
                     var statement = line
                     var last = i
                     while (!exportList.containsMatchIn(statement) && last + 1 < lines.size && last - i < 20) {
@@ -182,9 +182,14 @@ object PluginModule {
                         val name = match.groupValues[1]
                         out += stripExportPrefix(raw)
                         exports += ModuleExport(name, name)
-                    } else if (Regex("""^export\s+(?:const|let|var)\s*\{""").containsMatchIn(line)) {
+                    } else if (Regex("""^export\s+(?:const|let|var)\s*\{([^}]*)\}""").containsMatchIn(line)) {
+                        val destruct = Regex("""^export\s+(?:const|let|var)\s*\{([^}]*)\}""").find(line)
+                        destruct?.groupValues?.getOrNull(1)?.split(',')?.forEach { spec ->
+                            val clean = spec.substringBefore('=').trim()
+                            val local = clean.substringAfter(':', clean).trim()
+                            if (identifier.matches(local)) exports += ModuleExport(local, local)
+                        }
                         out += stripExportPrefix(raw)
-                        warnings += "解构导出不登记名字（不影响试运行）"
                     } else {
                         warnings += "第 ${i + 1} 行的 export 没识别，原样保留"
                         out += raw
@@ -193,9 +198,22 @@ object PluginModule {
                 }
 
                 else -> {
-                    out += raw
+                    var rewritten = raw
                         .replace("import.meta.url", "('file://' + __filename)")
                         .replace("import.meta.dirname", "__dirname")
+                        .replace("import.meta.filename", "__filename")
+                    // 支持压缩/打包产物行尾的 `;export{apply,Config};` 语法
+                    val trailingExport = Regex(""";\s*export\s*\{([^}]*)\}\s*;?\s*$""").find(rewritten)
+                    if (trailingExport != null) {
+                        trailingExport.groupValues[1].split(',').map { it.trim() }.filter { it.isNotEmpty() }.forEach { spec ->
+                            val parts = spec.split(Regex("""\s+as\s+""")).map { it.trim() }
+                            val local = parts[0]
+                            val exported = parts.getOrElse(1) { local }
+                            if (identifier.matches(local)) exports += ModuleExport(exported, local)
+                        }
+                        rewritten = rewritten.substring(0, trailingExport.range.first) + ";"
+                    }
+                    out += rewritten
                     i += 1
                 }
             }
@@ -388,6 +406,7 @@ object PluginModule {
       toolMiddleware: __dshToolMiddlewareMeta(),
       llmMiddleware: __dshExtMeta(),
       storageHooks: __dsh.storageHooks,
+      webRoutes: __dsh.webRoutes,
       errors: __dsh.errors
     });
   });
@@ -1076,6 +1095,228 @@ object PluginModule {
       }
       return { ok: true };
     }
+    // 原生工具/命令常驻执行：复用 apply 闭包与内存状态，零冷启动。
+    if (name === 'tool.invoke') {
+      const toolName = String(payload.name || '');
+      const def = __dshDefs[toolName];
+      if (!def || typeof def.execute !== 'function') {
+        return { ok: false, code: 'UNHANDLED', error: '插件未注册工具：' + toolName };
+      }
+      const render = function(value) {
+        if (value === undefined || value === null) return '';
+        if (typeof value === 'string') return value;
+        if (typeof value === 'object' && typeof value.text === 'string') return value.text;
+        try { return JSON.stringify(value, null, 2); } catch (e) { return String(value); }
+      };
+      try {
+        const produced = def.execute(payload.args || {}, __exec);
+        return Promise.resolve(produced).then(
+          function(value) { return { ok: true, text: render(value) }; },
+          function(err) { return { ok: false, error: String((err && err.stack) ? err.stack : err) }; }
+        );
+      } catch (err) {
+        return { ok: false, error: String((err && err.stack) ? err.stack : err) };
+      }
+    }
+    if (name === 'command.invoke') {
+      const cmdName = String(payload.name || '');
+      const def = __dshDefs['command:' + cmdName];
+      if (!def || typeof def.handler !== 'function') {
+        return { ok: false, code: 'UNHANDLED', error: '插件未注册命令：' + cmdName };
+      }
+      try {
+        const produced = def.handler({ agent: undefined, rawInput: String(payload.rawInput || ''), attachments: [] });
+        return Promise.resolve(produced).then(
+          function(value) {
+            if (value && value.kind === 'error') return { ok: false, error: String(value.text || '命令失败') };
+            if (value && typeof value.text === 'string') return { ok: true, text: value.text };
+            if (typeof value === 'string') return { ok: true, text: value };
+            try { return { ok: true, text: JSON.stringify(value, null, 2) }; } catch (e) { return { ok: true, text: String(value) }; }
+          },
+          function(err) { return { ok: false, error: String((err && err.stack) ? err.stack : err) }; }
+        );
+      } catch (err) {
+        return { ok: false, error: String((err && err.stack) ? err.stack : err) };
+      }
+    }
+    // DSH ctx.webServer 原生 HTTP 路由 dispatch（兼容 Node IncomingMessage / ServerResponse 与异步迭代 req）。
+    if (name === 'web.request') {
+      const method = String(payload.method || 'GET').toUpperCase();
+      const rawUrl = String(payload.url || payload.path || '/');
+      const qIdx = rawUrl.indexOf('?');
+      const reqPath = qIdx >= 0 ? rawUrl.slice(0, qIdx) : rawUrl;
+      const reqQueryStr = qIdx >= 0 ? rawUrl.slice(qIdx + 1) : '';
+      let matched = null;
+      let bestPrefixLen = -1;
+      for (let i = 0; i < __dshWebRoutes.length; i++) {
+        const r = __dshWebRoutes[i];
+        if (r.method && r.method !== '*' && r.method !== method) continue;
+        if (r.kind === 'exact') {
+          if (reqPath === r.path) { matched = r; break; }
+        } else {
+          const p = r.path;
+          const okMatch = (p === '/') || (reqPath === p) || (reqPath.indexOf(p.endsWith('/') ? p : (p + '/')) === 0);
+          if (okMatch && p.length > bestPrefixLen) {
+            matched = r;
+            bestPrefixLen = p.length;
+          }
+        }
+      }
+      if (!matched || typeof matched.handler !== 'function') {
+        return { ok: true, handled: false, status: 404, headers: { 'content-type': 'application/json' }, bodyBase64: '' };
+      }
+      const reqHeaders = {};
+      if (payload.headers && typeof payload.headers === 'object') {
+        for (const k in payload.headers) { reqHeaders[String(k).toLowerCase()] = String(payload.headers[k]); }
+      }
+      const bodyBuf = payload.bodyBase64 ? DshBuffer.from(String(payload.bodyBase64), 'base64') : DshBuffer.alloc(0);
+      const reqQuery = {};
+      const qs = new DshURLSearchParams(reqQueryStr);
+      qs.forEach(function(v, k) { reqQuery[k] = v; });
+      const req = new DshEventEmitter();
+      req.method = method;
+      req.url = rawUrl;
+      req.originalUrl = rawUrl;
+      req.path = reqPath;
+      req.pathname = reqPath;
+      req.query = reqQuery;
+      req.headers = reqHeaders;
+      req.body = bodyBuf.length > 0 ? bodyBuf.toString('utf8') : '';
+      req.rawBody = bodyBuf;
+      req.socket = { remoteAddress: '127.0.0.1' };
+      req.connection = req.socket;
+      req.resume = function() { return req; };
+      req.pause = function() { return req; };
+      req.setEncoding = function() { return req; };
+      req[Symbol.asyncIterator] = function() {
+        let yielded = false;
+        return {
+          next: function() {
+            if (!yielded && bodyBuf.length > 0) {
+              yielded = true;
+              return Promise.resolve({ value: bodyBuf, done: false });
+            }
+            yielded = true;
+            return Promise.resolve({ value: undefined, done: true });
+          }
+        };
+      };
+      const origOn = req.on.bind(req);
+      let streamDispatched = false;
+      function scheduleStreamEvents() {
+        if (streamDispatched) return;
+        streamDispatched = true;
+        Promise.resolve().then(function() {
+          if (bodyBuf.length > 0) req.emit('data', bodyBuf);
+          req.emit('end');
+        });
+      }
+      req.on = function(ev, fn) {
+        origOn(ev, fn);
+        if (ev === 'data' || ev === 'end') scheduleStreamEvents();
+        return req;
+      };
+      req.addListener = req.on;
+      const resHeaders = {};
+      const resChunks = [];
+      let resolveEnd = null;
+      const endPromise = new Promise(function(resolve) { resolveEnd = resolve; });
+      const res = new DshEventEmitter();
+      res.statusCode = 200;
+      res.statusMessage = 'OK';
+      res.headersSent = false;
+      res.writableEnded = false;
+      res.finished = false;
+      res.setHeader = function(k, v) { resHeaders[String(k).toLowerCase()] = Array.isArray(v) ? v.join(', ') : String(v); return res; };
+      res.header = res.setHeader;
+      res.getHeader = function(k) { return resHeaders[String(k).toLowerCase()]; };
+      res.hasHeader = function(k) { return Object.prototype.hasOwnProperty.call(resHeaders, String(k).toLowerCase()); };
+      res.removeHeader = function(k) { delete resHeaders[String(k).toLowerCase()]; };
+      res.getHeaders = function() { return Object.assign({}, resHeaders); };
+      res.status = function(code) { res.statusCode = Number(code) || 200; return res; };
+      res.writeHead = function(code, reasonOrHeaders, maybeHeaders) {
+        res.statusCode = Number(code) || 200;
+        const hdrs = (typeof reasonOrHeaders === 'object' && reasonOrHeaders !== null) ? reasonOrHeaders : maybeHeaders;
+        if (hdrs && typeof hdrs === 'object') {
+          for (const k in hdrs) { res.setHeader(k, hdrs[k]); }
+        }
+        res.headersSent = true;
+        return res;
+      };
+      res.write = function(chunk, enc) {
+        if (chunk !== undefined && chunk !== null) {
+          resChunks.push(DshBuffer.isBuffer(chunk) ? chunk : DshBuffer.from(chunk, typeof enc === 'string' ? enc : 'utf8'));
+        }
+        res.headersSent = true;
+        return true;
+      };
+      res.end = function(chunk, enc) {
+        if (chunk !== undefined && chunk !== null && typeof chunk !== 'function') {
+          res.write(chunk, typeof enc === 'string' ? enc : 'utf8');
+        }
+        res.headersSent = true;
+        res.writableEnded = true;
+        res.finished = true;
+        res.emit('finish');
+        if (resolveEnd) { const fn = resolveEnd; resolveEnd = null; fn(); }
+        return res;
+      };
+      res.json = function(obj) {
+        if (!res.hasHeader('content-type')) res.setHeader('content-type', 'application/json; charset=utf-8');
+        return res.end(JSON.stringify(obj === undefined ? null : obj));
+      };
+      res.send = function(val) {
+        if (typeof val === 'object' && val !== null && !DshBuffer.isBuffer(val)) return res.json(val);
+        if (!res.hasHeader('content-type')) res.setHeader('content-type', 'text/plain; charset=utf-8');
+        return res.end(val);
+      };
+      function finishReply() {
+        const full = DshBuffer.concat(resChunks);
+        return {
+          ok: true,
+          handled: true,
+          status: res.statusCode || 200,
+          headers: resHeaders,
+          bodyBase64: full.toString('base64')
+        };
+      }
+      try {
+        const ret = matched.handler(req, res);
+        return Promise.resolve(ret).then(function(val) {
+          if (res.writableEnded) return finishReply();
+          if (val !== undefined && val !== null) {
+            if (typeof val === 'object' && typeof val.status === 'number' && typeof val.text === 'function') {
+              res.statusCode = val.status;
+              return val.text().then(function(txt) {
+                res.end(txt);
+                return finishReply();
+              });
+            }
+            res.send(val);
+            return finishReply();
+          }
+          return endPromise.then(finishReply);
+        }, function(err) {
+          return {
+            ok: false,
+            handled: true,
+            status: 500,
+            headers: { 'content-type': 'application/json' },
+            bodyBase64: DshBuffer.from(JSON.stringify({ error: String((err && err.message) || err) })).toString('base64'),
+            error: String((err && err.stack) ? err.stack : err)
+          };
+        });
+      } catch (err) {
+        return {
+          ok: false,
+          handled: true,
+          status: 500,
+          headers: { 'content-type': 'application/json' },
+          bodyBase64: DshBuffer.from(JSON.stringify({ error: String((err && err.message) || err) })).toString('base64'),
+          error: String((err && err.stack) ? err.stack : err)
+        };
+      }
+    }
     if (name === 'ping') {
       return {
         ok: true,
@@ -1092,6 +1333,7 @@ object PluginModule {
         toolMiddleware: __dshToolMiddlewareMeta(),
         llmMiddleware: __dshExtMeta(),
         storageHooks: __dsh.storageHooks,
+        webRoutes: __dsh.webRoutes,
         applied: __dsh.applied === true
       };
     }
@@ -1442,6 +1684,7 @@ object PluginModule {
             missingServices = obj.stringList("missingDeps"),
             effects = obj.stringList("effects"),
             subscriptions = obj.stringList("subscriptions"),
+            webRoutes = obj.stringList("webRoutes"),
         )
     }
 
@@ -1563,7 +1806,9 @@ object PluginModule {
      * 「跑不跑得起来、注册了什么」，不因为这些服务没实现就误报失败。
      */
     private val PRELUDE = """
-  const __dsh = { name: null, version: null, inject: [], tools: [], errors: [], imports: [], relativeImports: [], applied: false, configSchema: null, configError: null, promptSections: [], contexts: [], promptVariables: {}, suppressRuntimeContext: false, commands: [], llmProviders: [], routes: [], projections: [], shells: [], loadings: [], slots: [], agents: [], storages: [], prompts: [], capabilities: [], toolMiddleware: false, llmMiddleware: false, storageHooks: { beforeAppend: 0, afterLoad: 0 }, unsupported: [], provides: {}, injects: [], missingDeps: [], effects: [], subscriptions: [] };
+  const __dsh = { name: null, version: null, inject: [], tools: [], errors: [], imports: [], relativeImports: [], applied: false, configSchema: null, configError: null, promptSections: [], contexts: [], promptVariables: {}, suppressRuntimeContext: false, commands: [], llmProviders: [], routes: [], projections: [], shells: [], loadings: [], slots: [], agents: [], storages: [], prompts: [], capabilities: [], toolMiddleware: false, llmMiddleware: false, storageHooks: { beforeAppend: 0, afterLoad: 0 }, unsupported: [], provides: {}, injects: [], missingDeps: [], effects: [], subscriptions: [], webRoutes: [] };
+  const __dshWebRoutes = [];
+  const __dshProvidedLive = Object.create(null);
   function __dshUnsupported(name) {
     if (__dsh.unsupported.indexOf(name) < 0) { __dsh.unsupported.push(name); }
     return __noop;
@@ -1838,25 +2083,60 @@ object PluginModule {
     return out;
   }
   function DshBuffer(bytes) {
-    const raw = Array.isArray(bytes) ? bytes : [];
     const list = [];
-    for (let i = 0; i < raw.length; i++) { list.push(Number(raw[i]) & 0xFF); }
+    if (Array.isArray(bytes)) {
+      for (let i = 0; i < bytes.length; i++) { list.push(Number(bytes[i]) & 0xFF); }
+    } else if (bytes instanceof Uint8Array) {
+      for (let i = 0; i < bytes.length; i++) { list.push(bytes[i] & 0xFF); }
+    } else if (bytes && typeof ArrayBuffer !== 'undefined' && bytes instanceof ArrayBuffer) {
+      const view = new Uint8Array(bytes);
+      for (let i = 0; i < view.length; i++) { list.push(view[i] & 0xFF); }
+    } else if (bytes && typeof ArrayBuffer !== 'undefined' && ArrayBuffer.isView(bytes)) {
+      const view = new Uint8Array(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+      for (let i = 0; i < view.length; i++) { list.push(view[i] & 0xFF); }
+    }
     this.bytes = list;
     this.length = list.length;
+    this.byteLength = list.length;
+    this.byteOffset = 0;
+    for (let i = 0; i < list.length; i++) { this[i] = list[i]; }
   }
-  DshBuffer.prototype.toString = function(encoding) {
+  DshBuffer.prototype.toString = function(encoding, start, end) {
     const enc = String(encoding || 'utf8').toLowerCase();
-    if (enc === 'hex') { return __dshHexEncode(this.bytes); }
-    if (enc === 'base64') { return __dshBase64Encode(this.bytes); }
+    const slice = (start !== undefined || end !== undefined) ? this.bytes.slice(start || 0, end) : this.bytes;
+    if (enc === 'hex') { return __dshHexEncode(slice); }
+    if (enc === 'base64' || enc === 'base64url') {
+      const b64 = __dshBase64Encode(slice);
+      return enc === 'base64url' ? b64.replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '') : b64;
+    }
     if (enc === 'latin1' || enc === 'binary') {
       let out = '';
-      for (let i = 0; i < this.bytes.length; i++) { out += String.fromCharCode(this.bytes[i]); }
+      for (let i = 0; i < slice.length; i++) { out += String.fromCharCode(slice[i]); }
       return out;
     }
-    return __dshUtf8Decode(this.bytes);
+    return __dshUtf8Decode(slice);
   };
   DshBuffer.prototype.toJSON = function() { return { type: 'Buffer', data: this.bytes.slice(0) }; };
   DshBuffer.prototype.slice = function(start, end) { return new DshBuffer(this.bytes.slice(start, end)); };
+  DshBuffer.prototype.subarray = function(start, end) { return this.slice(start, end); };
+  DshBuffer.prototype.toUint8Array = function() { return new Uint8Array(this.bytes); };
+  DshBuffer.prototype.readUInt8 = function(offset) { return this.bytes[offset || 0] || 0; };
+  DshBuffer.prototype.readUInt16BE = function(offset) { const o = offset || 0; return ((this.bytes[o] || 0) << 8) | (this.bytes[o + 1] || 0); };
+  DshBuffer.prototype.readUInt32BE = function(offset) { const o = offset || 0; return (((this.bytes[o] || 0) << 24) | ((this.bytes[o + 1] || 0) << 16) | ((this.bytes[o + 2] || 0) << 8) | (this.bytes[o + 3] || 0)) >>> 0; };
+  DshBuffer.prototype.readUInt32LE = function(offset) { const o = offset || 0; return ((this.bytes[o] || 0) | ((this.bytes[o + 1] || 0) << 8) | ((this.bytes[o + 2] || 0) << 16) | ((this.bytes[o + 3] || 0) << 24)) >>> 0; };
+  DshBuffer.prototype.writeUInt8 = function(val, offset) { const o = offset || 0; this.bytes[o] = val & 0xFF; this[o] = this.bytes[o]; return o + 1; };
+  DshBuffer.prototype.copy = function(target, targetStart, sourceStart, sourceEnd) {
+    const ts = targetStart || 0;
+    const ss = sourceStart || 0;
+    const se = (sourceEnd === undefined) ? this.bytes.length : Math.min(sourceEnd, this.bytes.length);
+    let copied = 0;
+    for (let i = ss; i < se && (ts + copied) < target.length; i++, copied++) {
+      target[ts + copied] = this.bytes[i];
+      if (target.bytes) target.bytes[ts + copied] = this.bytes[i];
+    }
+    return copied;
+  };
+  DshBuffer.prototype[Symbol.iterator] = function() { return this.bytes[Symbol.iterator](); };
   DshBuffer.prototype.equals = function(other) {
     if (!DshBuffer.isBuffer(other) || other.length !== this.length) { return false; }
     for (let i = 0; i < this.bytes.length; i++) { if (this.bytes[i] !== other.bytes[i]) { return false; } }
@@ -1865,16 +2145,22 @@ object PluginModule {
   DshBuffer.isBuffer = function(value) { return value instanceof DshBuffer; };
   DshBuffer.isEncoding = function(encoding) {
     const enc = String(encoding || '').toLowerCase();
-    return enc === 'utf8' || enc === 'utf-8' || enc === 'hex' || enc === 'base64' || enc === 'latin1' || enc === 'binary';
+    return enc === 'utf8' || enc === 'utf-8' || enc === 'hex' || enc === 'base64' || enc === 'base64url' || enc === 'latin1' || enc === 'binary';
   };
   DshBuffer.from = function(input, encoding) {
     if (DshBuffer.isBuffer(input)) { return new DshBuffer(input.bytes.slice(0)); }
+    if (input instanceof Uint8Array || (typeof ArrayBuffer !== 'undefined' && (input instanceof ArrayBuffer || ArrayBuffer.isView(input)))) {
+      return new DshBuffer(input);
+    }
     if (Array.isArray(input)) { return new DshBuffer(input); }
     if (typeof input === 'number') { return DshBuffer.alloc(input); }
     if (typeof input === 'string') {
       const enc = String(encoding || 'utf8').toLowerCase();
       if (enc === 'hex') { return new DshBuffer(__dshHexDecode(input)); }
-      if (enc === 'base64') { return new DshBuffer(__dshBase64Decode(input)); }
+      if (enc === 'base64' || enc === 'base64url') {
+        const s = enc === 'base64url' ? input.replace(/-/g, '+').replace(/_/g, '/') : input;
+        return new DshBuffer(__dshBase64Decode(s));
+      }
       if (enc === 'latin1' || enc === 'binary') {
         const list = [];
         for (let i = 0; i < input.length; i++) { list.push(input.charCodeAt(i) & 0xFF); }
@@ -1893,6 +2179,7 @@ object PluginModule {
     for (let i = 0; i < n; i++) { list.push(value); }
     return new DshBuffer(list);
   };
+  DshBuffer.allocUnsafe = function(size) { return DshBuffer.alloc(size); };
   DshBuffer.concat = function(list, totalLength) {
     const chunks = Array.isArray(list) ? list : [];
     const out = [];
@@ -2843,12 +3130,102 @@ object PluginModule {
     // provide/inject 只登记数据，真正的「谁提供、谁缺」由宿主 PluginServices.resolve 算。
     provide: function(name, value) {
       if (typeof name !== 'string' || !name) { return __noop; }
+      __dshProvidedLive[name] = value;
       let json = 'null';
       try { json = JSON.stringify(value === undefined ? null : value); } catch (e) { json = JSON.stringify(String(value)); }
       if (json === undefined || json === null) { json = 'null'; }
       __dsh.provides[name] = json;
       try { __dshHostJson('plugin.services.provide', { name: name, value: json }); } catch (e) {}
       return __noop;
+    },
+    // DSH ctx.webServer：注册插件 HTTP 路由（exact / prefix），常驻运行时直接承接客户端 fetch('/...')。
+    webServer: __permissive({
+      register: function(specOrPath, maybeHandler) {
+        let kind = 'prefix';
+        let routePath = '';
+        let handler = maybeHandler;
+        let method = '*';
+        if (typeof specOrPath === 'string') {
+          routePath = specOrPath;
+        } else if (specOrPath && typeof specOrPath === 'object') {
+          kind = (String(specOrPath.kind || 'prefix').toLowerCase() === 'exact') ? 'exact' : 'prefix';
+          routePath = String(specOrPath.path || specOrPath.prefix || specOrPath.route || '');
+          handler = (typeof specOrPath.handler === 'function') ? specOrPath.handler : maybeHandler;
+          if (specOrPath.method) method = String(specOrPath.method).toUpperCase();
+        }
+        routePath = String(routePath || '').trim();
+        if (!routePath) return __noop;
+        if (routePath.charAt(0) !== '/') routePath = '/' + routePath;
+        const entry = { kind: kind, path: routePath, method: method, handler: handler };
+        __dshWebRoutes.push(entry);
+        if (__dsh.webRoutes.indexOf(routePath) < 0) { __dsh.webRoutes.push(routePath); }
+        return function() {
+          const idx = __dshWebRoutes.indexOf(entry);
+          if (idx >= 0) __dshWebRoutes.splice(idx, 1);
+        };
+      },
+      get: function(p, h) { return __ctx.webServer.register({ kind: 'exact', path: p, method: 'GET', handler: h }); },
+      post: function(p, h) { return __ctx.webServer.register({ kind: 'exact', path: p, method: 'POST', handler: h }); },
+      put: function(p, h) { return __ctx.webServer.register({ kind: 'exact', path: p, method: 'PUT', handler: h }); },
+      'delete': function(p, h) { return __ctx.webServer.register({ kind: 'exact', path: p, method: 'DELETE', handler: h }); },
+      use: function(p, h) {
+        if (typeof p === 'function') return __ctx.webServer.register({ kind: 'prefix', path: '/', handler: p });
+        return __ctx.webServer.register({ kind: 'prefix', path: p, handler: h });
+      }
+    }),
+    // DSH 内建翻译服务（供 dsh-quick-translate 等插件 ctx.get('translator') 开箱即用）
+    translator: __permissive({
+      translate: function(input) {
+        const opts = (typeof input === 'string') ? { text: input } : (input || {});
+        const text = String(opts.text || '').trim();
+        if (!text) return Promise.resolve({ text: '', from: opts.from || 'auto', to: opts.to || 'zh-CN' });
+        const from = String(opts.from || 'auto');
+        const to = String(opts.to || 'zh-CN');
+        const langPair = (from === 'auto' ? 'autodetect' : from) + '|' + to;
+        const url = 'https://api.mymemory.translated.net/get?q=' + encodeURIComponent(text.slice(0, 500)) + '&langpair=' + encodeURIComponent(langPair);
+        return __dshFetch(url, { method: 'GET' }).then(function(r) { return r.json(); }).then(function(data) {
+          const translated = (data && data.responseData && data.responseData.translatedText) ? String(data.responseData.translatedText) : text;
+          return { text: translated, translatedText: translated, from: from, to: to, provider: 'mymemory' };
+        });
+      }
+    }),
+    // DSH 内建服务存根：保证 ctx.get('sessions'|'skills'|'settings'|'locale'|'theme'|...) 返回真实可用对象。
+    locale: (function() {
+      const dicts = Object.create(null);
+      const api = {
+        register: function(ns, map) { dicts[String(ns || '')] = map || {}; return __noop; },
+        t: function(ns, key) {
+          const d = dicts[String(ns || '')];
+          if (d) {
+            const sub = d.zh || d['zh-CN'] || d.en || d;
+            if (sub && Object.prototype.hasOwnProperty.call(sub, key)) return String(sub[key]);
+          }
+          return String(key || '');
+        },
+        bind: function(ns) { return function(key) { return api.t(ns, key); }; },
+        language: function() { return 'zh-CN'; }
+      };
+      return api;
+    })(),
+    sessions: __permissive({ list: function() { return []; }, get: function() { return null; } }),
+    skills: __permissive({ list: function() { return []; }, get: function() { return null; }, register: function() { return __noop; } }),
+    settings: __permissive({ get: function(k, d) { return d; }, set: function() {}, all: function() { return {}; } }),
+    workspaces: __permissive({ current: function() { return { path: __dshCwd, cwd: __dshCwd }; }, list: function() { return [{ path: __dshCwd, cwd: __dshCwd }]; } }),
+    workspaceRegistry: __permissive({ current: function() { return { path: __dshCwd, cwd: __dshCwd }; }, list: function() { return [{ path: __dshCwd, cwd: __dshCwd }]; } }),
+    agents: __permissive({ list: function() { return []; } }),
+    subagents: __permissive({ list: function() { return []; } }),
+    jobs: __permissive({ list: function() { return []; } }),
+    credentials: __permissive({ get: function() { return null; } }),
+    connection: __permissive({ status: 'connected' }),
+    theme: __permissive({ current: function() { return 'liquid-glass'; }, register: function() { return __noop; } }),
+    compaction: __permissive({}),
+    get: function(name) {
+      const key = String(name || '');
+      if (!key) return undefined;
+      if (Object.prototype.hasOwnProperty.call(__dshProvidedLive, key)) return __dshProvidedLive[key];
+      if (key === 'webserver') return __ctx.webServer;
+      if (key in __ctx) return __ctx[key];
+      return undefined;
     },
     inject: function(deps, callback) {
       const list = Array.isArray(deps) ? deps : ((deps === undefined || deps === null) ? [] : [deps]);
@@ -3122,13 +3499,22 @@ object PluginModule {
     randomUUID: __dshUuidV4,
     randomBytes: function(n) {
       const size = Math.max(0, Number(n) | 0);
+      if (typeof __dshCallSync === 'function') {
+        try {
+          const r = __dshHostJson('crypto.randomBytes', { size: size });
+          if (r && r.ok === true && typeof r.base64 === 'string') {
+            return DshBuffer.from(r.base64, 'base64');
+          }
+        } catch (e) {}
+      }
       const arr = [];
       for (let i = 0; i < size; i++) { arr.push((Math.random() * 256) | 0); }
       return new DshBuffer(arr);
     },
     getRandomValues: function(typed) {
       if (typed && typeof typed.length === 'number') {
-        for (let i = 0; i < typed.length; i++) { typed[i] = (Math.random() * 256) | 0; }
+        const buf = __dshCryptoModule.randomBytes(typed.length);
+        for (let i = 0; i < typed.length; i++) { typed[i] = buf.bytes[i] || 0; }
       }
       return typed;
     },
@@ -3136,12 +3522,22 @@ object PluginModule {
       const chunks = [];
       return {
         update: function(data, enc) {
-          chunks.push(DshBuffer.isBuffer(data) ? data : DshBuffer.from(String(data === undefined || data === null ? '' : data), enc));
+          chunks.push(DshBuffer.isBuffer(data) ? data : DshBuffer.from(data === undefined || data === null ? '' : data, enc));
           return this;
         },
         digest: function(encoding) {
           const buf = DshBuffer.concat(chunks);
-          // 轻量确定性 64-bit FNV-1a + 折叠十六进制摘要（用于缓存键/ETag 等非密码学场景）
+          if (typeof __dshCallSync === 'function') {
+            try {
+              const r = __dshHostJson('crypto.hash', { algorithm: String(alg || 'sha256'), base64: buf.toString('base64') });
+              if (r && r.ok === true && typeof r.hex === 'string') {
+                if (encoding === 'base64') return String(r.base64 || '');
+                if (!encoding || encoding === 'buffer') return DshBuffer.from(r.hex, 'hex');
+                return String(r.hex);
+              }
+            } catch (e) {}
+          }
+          // 纯 JS 兜底（仅当宿主未实现 crypto.hash 的单测环境）
           let h1 = 0x811c9dc5;
           let h2 = 0x9e3779b9;
           for (let i = 0; i < buf.bytes.length; i++) {
@@ -3156,8 +3552,190 @@ object PluginModule {
           return outHex;
         }
       };
+    },
+    createHmac: function(alg, key) {
+      const chunks = [];
+      const keyBuf = DshBuffer.isBuffer(key) ? key : DshBuffer.from(key === undefined || key === null ? '' : key);
+      return {
+        update: function(data, enc) {
+          chunks.push(DshBuffer.isBuffer(data) ? data : DshBuffer.from(data === undefined || data === null ? '' : data, enc));
+          return this;
+        },
+        digest: function(encoding) {
+          const buf = DshBuffer.concat(chunks);
+          if (typeof __dshCallSync === 'function') {
+            try {
+              const r = __dshHostJson('crypto.hmac', {
+                algorithm: String(alg || 'sha256'),
+                keyBase64: keyBuf.toString('base64'),
+                base64: buf.toString('base64')
+              });
+              if (r && r.ok === true && typeof r.hex === 'string') {
+                if (encoding === 'base64') return String(r.base64 || '');
+                if (!encoding || encoding === 'buffer') return DshBuffer.from(r.hex, 'hex');
+                return String(r.hex);
+              }
+            } catch (e) {}
+          }
+          return __dshCryptoModule.createHash(alg).update(keyBuf).update(buf).digest(encoding);
+        }
+      };
+    },
+    timingSafeEqual: function(a, b) {
+      const ba = DshBuffer.isBuffer(a) ? a : DshBuffer.from(a);
+      const bb = DshBuffer.isBuffer(b) ? b : DshBuffer.from(b);
+      if (ba.length !== bb.length) return false;
+      let diff = 0;
+      for (let i = 0; i < ba.length; i++) diff |= (ba.bytes[i] ^ bb.bytes[i]);
+      return diff === 0;
     }
   };
+  __dshCryptoModule.default = __dshCryptoModule;
+  // ── node:zlib（经宿主 JVM GZIP/Deflater 真实实现）──────────────────────
+  function __dshZlibCall(op, input) {
+    const buf = DshBuffer.isBuffer(input) ? input : DshBuffer.from(input === undefined || input === null ? '' : input);
+    const r = __dshHostOk('zlib.' + op, { base64: buf.toString('base64') });
+    return DshBuffer.from(String(r.base64 || ''), 'base64');
+  }
+  const __dshZlibModule = {
+    gzipSync: function(input) { return __dshZlibCall('gzip', input); },
+    gunzipSync: function(input) { return __dshZlibCall('gunzip', input); },
+    deflateSync: function(input) { return __dshZlibCall('deflate', input); },
+    inflateSync: function(input) { return __dshZlibCall('inflate', input); },
+    gzip: function(input, opts, cb) {
+      const fn = (typeof opts === 'function') ? opts : cb;
+      try { const res = __dshZlibCall('gzip', input); if (fn) fn(null, res); } catch (e) { if (fn) fn(e); }
+    },
+    gunzip: function(input, opts, cb) {
+      const fn = (typeof opts === 'function') ? opts : cb;
+      try { const res = __dshZlibCall('gunzip', input); if (fn) fn(null, res); } catch (e) { if (fn) fn(e); }
+    },
+    deflate: function(input, opts, cb) {
+      const fn = (typeof opts === 'function') ? opts : cb;
+      try { const res = __dshZlibCall('deflate', input); if (fn) fn(null, res); } catch (e) { if (fn) fn(e); }
+    },
+    inflate: function(input, opts, cb) {
+      const fn = (typeof opts === 'function') ? opts : cb;
+      try { const res = __dshZlibCall('inflate', input); if (fn) fn(null, res); } catch (e) { if (fn) fn(e); }
+    }
+  };
+  __dshZlibModule.default = __dshZlibModule;
+  // ── node:stream（Readable/Writable/Duplex/Transform/PassThrough）────────
+  function DshStream() { DshEventEmitter.call(this); }
+  DshStream.prototype = Object.create(DshEventEmitter.prototype);
+  DshStream.prototype.constructor = DshStream;
+  DshStream.prototype.pipe = function(dest) {
+    this.on('data', function(chunk) { if (dest && typeof dest.write === 'function') dest.write(chunk); });
+    this.on('end', function() { if (dest && typeof dest.end === 'function') dest.end(); });
+    return dest;
+  };
+  function DshReadable(opts) {
+    DshStream.call(this);
+    this._chunks = [];
+    this._ended = false;
+    if (opts && typeof opts.read === 'function') this._read = opts.read;
+  }
+  DshReadable.prototype = Object.create(DshStream.prototype);
+  DshReadable.prototype.push = function(chunk) {
+    if (chunk === null) { this._ended = true; this.emit('end'); return false; }
+    this._chunks.push(chunk);
+    this.emit('data', chunk);
+    return true;
+  };
+  DshReadable.prototype[Symbol.asyncIterator] = function() {
+    const list = this._chunks.slice(0);
+    let idx = 0;
+    return {
+      next: function() {
+        if (idx < list.length) return Promise.resolve({ value: list[idx++], done: false });
+        return Promise.resolve({ value: undefined, done: true });
+      }
+    };
+  };
+  DshReadable.from = function(iterable) {
+    const r = new DshReadable();
+    if (Array.isArray(iterable)) { for (let i = 0; i < iterable.length; i++) r._chunks.push(iterable[i]); }
+    else if (typeof iterable === 'string' || DshBuffer.isBuffer(iterable)) { r._chunks.push(iterable); }
+    r._ended = true;
+    return r;
+  };
+  function DshWritable(opts) {
+    DshStream.call(this);
+    if (opts && typeof opts.write === 'function') this._write = opts.write;
+  }
+  DshWritable.prototype = Object.create(DshStream.prototype);
+  DshWritable.prototype.write = function(chunk, enc, cb) {
+    const fn = (typeof enc === 'function') ? enc : cb;
+    if (typeof this._write === 'function') this._write(chunk, typeof enc === 'string' ? enc : 'utf8', fn || __noop);
+    else if (fn) fn();
+    return true;
+  };
+  DshWritable.prototype.end = function(chunk, enc, cb) {
+    if (chunk !== undefined && typeof chunk !== 'function') this.write(chunk, enc);
+    this.emit('finish');
+    if (typeof chunk === 'function') chunk();
+    else if (typeof cb === 'function') cb();
+    return this;
+  };
+  function DshPassThrough() { DshReadable.call(this); }
+  DshPassThrough.prototype = Object.create(DshReadable.prototype);
+  DshPassThrough.prototype.write = function(chunk) { return this.push(chunk); };
+  DshPassThrough.prototype.end = function(chunk) {
+    if (chunk !== undefined) this.push(chunk);
+    this.push(null);
+    this.emit('finish');
+    return this;
+  };
+  const __dshStreamModule = {
+    Stream: DshStream,
+    Readable: DshReadable,
+    Writable: DshWritable,
+    Duplex: DshPassThrough,
+    Transform: DshPassThrough,
+    PassThrough: DshPassThrough,
+    pipeline: function() {
+      const args = Array.prototype.slice.call(arguments);
+      const cb = (typeof args[args.length - 1] === 'function') ? args.pop() : null;
+      for (let i = 0; i + 1 < args.length; i++) { if (args[i] && typeof args[i].pipe === 'function') args[i].pipe(args[i + 1]); }
+      if (cb) cb(null);
+    },
+    finished: function(s, cb) { if (typeof cb === 'function') cb(null); }
+  };
+  __dshStreamModule.default = __dshStreamModule;
+  // ── 轻量 YAML 解析/序列化（供 yaml / js-yaml）──────────────────────────
+  const __dshYamlModule = {
+    parse: function(text) {
+      const raw = String(text || '').trim();
+      if (!raw) return null;
+      if (raw.charAt(0) === '{' || raw.charAt(0) === '[') { try { return JSON.parse(raw); } catch (e) {} }
+      const obj = {};
+      const lines = raw.split(/\r?\n/);
+      for (let i = 0; i < lines.length; i++) {
+        const line = lines[i].trim();
+        if (!line || line.charAt(0) === '#') continue;
+        const colon = line.indexOf(':');
+        if (colon <= 0) continue;
+        const k = line.slice(0, colon).trim();
+        let v = line.slice(colon + 1).trim();
+        if (v === 'true') obj[k] = true;
+        else if (v === 'false') obj[k] = false;
+        else if (v === 'null' || v === '~') obj[k] = null;
+        else if (/^-?\d+(\.\d+)?$/.test(v)) obj[k] = Number(v);
+        else obj[k] = v.replace(/^['"]|['"]$/g, '');
+      }
+      return obj;
+    },
+    stringify: function(obj) {
+      if (obj === null || typeof obj !== 'object') return String(obj) + '\n';
+      return Object.keys(obj).map(function(k) {
+        const v = obj[k];
+        return k + ': ' + (typeof v === 'object' && v !== null ? JSON.stringify(v) : String(v));
+      }).join('\n') + '\n';
+    }
+  };
+  __dshYamlModule.load = __dshYamlModule.parse;
+  __dshYamlModule.dump = __dshYamlModule.stringify;
+  __dshYamlModule.default = __dshYamlModule;
   function DshURLSearchParams(init) {
     this._entries = [];
     if (typeof init === 'string') {
@@ -3277,10 +3855,24 @@ object PluginModule {
     }
     if (name === '@deepseek-ai/dsh' || name === '@deepseek-ai/dsh-core' || name === '@deepseek-ai/dsh-sdk' ||
         name === '@deepseek-ai/dsh-plugin-sdk' || name === '@deepseek-ai/dsh-types' ||
-        name === '@deepseek-ai/dsh-protocol' || name === '@deepseek-ai/cordis' || name === 'cordis') {
+        name === '@deepseek-ai/dsh-protocol' || name === '@deepseek-ai/cordis' || name === 'cordis' ||
+        name === 'cosmokit' || name.indexOf('@deepseek-ai/dsh-') === 0) {
       return __dshSdkBundle;
     }
     if (name === 'node:crypto' || name === 'crypto') { return __dshCryptoModule; }
+    if (name === 'node:zlib' || name === 'zlib') { return __dshZlibModule; }
+    if (name === 'node:stream' || name === 'stream') { return __dshStreamModule; }
+    if (name === 'node:module' || name === 'module') {
+      return { createRequire: function() { return __require; }, builtinModules: ['fs', 'path', 'crypto', 'url', 'util', 'os', 'http', 'https', 'buffer', 'events', 'stream', 'zlib', 'timers', 'child_process', 'module', 'dns'] };
+    }
+    if (name === 'node:dns' || name === 'dns' || name === 'node:dns/promises' || name === 'dns/promises') {
+      return {
+        lookup: function(h, cb) { if (typeof cb === 'function') cb(null, '127.0.0.1', 4); return Promise.resolve({ address: '127.0.0.1', family: 4 }); },
+        resolve: function() { return Promise.resolve([]); }
+      };
+    }
+    if (name === 'yaml' || name === 'js-yaml') { return __dshYamlModule; }
+    if (name === 'undici') { return { fetch: __dshFetch, Headers: DshHeaders, Request: DshRequest, Response: DshResponse }; }
     if (name === 'node:url' || name === 'url') { return __dshUrlModule; }
     if (name === 'node:util' || name === 'util') { return __dshUtilModule; }
     if (name === 'node:timers/promises' || name === 'timers/promises') {
@@ -3290,7 +3882,7 @@ object PluginModule {
         }
       };
     }
-    if (name === 'node:path' || name === 'path') { return __dshPath; }
+    if (name === 'node:path' || name === 'path' || name === 'node:path/posix' || name === 'path/posix') { return __dshPath; }
     if (name === 'node:fs' || name === 'fs') {
       // 真给沙箱 fs（不是空实现）：DSH 工具插件里 import fs 是很常见的写法。
       return __dshFs;
@@ -3598,22 +4190,85 @@ object PluginModule {
       const o = Object.assign({}, options || {}); o.method = 'DELETE'; return __dshHttpRequest(url, o);
     }
   };
-  function __dshFetch(url, init) {
+  function DshHeaders(init) {
+    this._map = Object.create(null);
+    if (init instanceof DshHeaders) {
+      for (const k in init._map) this._map[k] = init._map[k];
+    } else if (Array.isArray(init)) {
+      for (let i = 0; i < init.length; i++) {
+        if (init[i] && init[i].length >= 2) this.append(init[i][0], init[i][1]);
+      }
+    } else if (init && typeof init === 'object') {
+      for (const k in init) this.set(k, init[k]);
+    }
+  }
+  DshHeaders.prototype.set = function(k, v) { this._map[String(k).toLowerCase()] = String(v); };
+  DshHeaders.prototype.append = function(k, v) {
+    const key = String(k).toLowerCase();
+    this._map[key] = (key in this._map) ? (this._map[key] + ', ' + String(v)) : String(v);
+  };
+  DshHeaders.prototype.get = function(k) {
+    const key = String(k).toLowerCase();
+    return Object.prototype.hasOwnProperty.call(this._map, key) ? this._map[key] : null;
+  };
+  DshHeaders.prototype.has = function(k) { return Object.prototype.hasOwnProperty.call(this._map, String(k).toLowerCase()); };
+  DshHeaders.prototype.delete = function(k) { delete this._map[String(k).toLowerCase()]; };
+  DshHeaders.prototype.forEach = function(cb, thisArg) {
+    for (const k in this._map) cb.call(thisArg, this._map[k], k, this);
+  };
+  DshHeaders.prototype.entries = function() {
+    const out = [];
+    for (const k in this._map) out.push([k, this._map[k]]);
+    return out[Symbol.iterator]();
+  };
+  DshHeaders.prototype.keys = function() { return Object.keys(this._map)[Symbol.iterator](); };
+  DshHeaders.prototype.values = function() {
+    const out = [];
+    for (const k in this._map) out.push(this._map[k]);
+    return out[Symbol.iterator]();
+  };
+  DshHeaders.prototype[Symbol.iterator] = DshHeaders.prototype.entries;
+  DshHeaders.prototype.toPlainObject = function() { return Object.assign({}, this._map); };
+  function DshRequest(input, init) {
     const opts = init || {};
-    const method = String(opts.method || 'GET').toUpperCase();
-    const body = (opts.body === undefined || opts.body === null) ? null : String(opts.body);
-    return __dshHttpRequest(url, { method: method, headers: opts.headers || {}, body: body }).then(function(r) {
-      return {
-        ok: r.ok,
-        status: r.status,
-        statusText: '',
-        url: r.url,
-        headers: r.headers,
-        text: function() { return Promise.resolve(r.body); },
-        // 非标准字段：Operit 的 OkHttp shim（ToolPkg）按 response.body 取文本，补一份。
-        body: r.body,
-        json: function() { return Promise.resolve().then(function() { return JSON.parse(r.body || 'null'); }); }
-      };
+    this.url = (typeof input === 'string') ? input : String((input && input.url) || '');
+    this.method = String(opts.method || (input && input.method) || 'GET').toUpperCase();
+    this.headers = new DshHeaders(opts.headers || (input && input.headers));
+    this.body = (opts.body !== undefined) ? opts.body : ((input && input.body) || null);
+    this.signal = opts.signal || (input && input.signal) || null;
+  }
+  function DshResponse(body, init) {
+    const opts = init || {};
+    this.status = (opts.status === undefined) ? 200 : Number(opts.status);
+    this.statusText = String(opts.statusText || '');
+    this.ok = this.status >= 200 && this.status < 300;
+    this.url = String(opts.url || '');
+    this.headers = new DshHeaders(opts.headers);
+    this._body = (body === undefined || body === null) ? '' : body;
+    this.body = (typeof this._body === 'string') ? this._body : DshBuffer.from(this._body).toString('utf8');
+  }
+  DshResponse.prototype.text = function() { return Promise.resolve(this.body); };
+  DshResponse.prototype.json = function() { const b = this.body; return Promise.resolve().then(function() { return JSON.parse(b || 'null'); }); };
+  DshResponse.prototype.arrayBuffer = function() { return Promise.resolve(DshBuffer.from(this._body).toUint8Array().buffer); };
+  DshResponse.prototype.bytes = function() { return Promise.resolve(DshBuffer.from(this._body).toUint8Array()); };
+  DshResponse.prototype.clone = function() { return new DshResponse(this._body, { status: this.status, statusText: this.statusText, url: this.url, headers: this.headers }); };
+  function __dshFetch(url, init) {
+    const isReq = url && typeof url === 'object' && typeof url.url === 'string';
+    const targetUrl = isReq ? url.url : String(url);
+    const opts = init || {};
+    const method = String(opts.method || (isReq ? url.method : 'GET') || 'GET').toUpperCase();
+    const rawHeaders = opts.headers || (isReq ? url.headers : null);
+    const plainHeaders = (rawHeaders instanceof DshHeaders) ? rawHeaders.toPlainObject() : (rawHeaders || {});
+    const rawBody = (opts.body !== undefined) ? opts.body : (isReq ? url.body : null);
+    const body = (rawBody === undefined || rawBody === null) ? null : String(rawBody);
+    const sig = opts.signal || (isReq ? url.signal : null);
+    if (sig && sig.aborted) {
+      const err = new Error('The operation was aborted');
+      err.name = 'AbortError';
+      return Promise.reject(err);
+    }
+    return __dshHttpRequest(targetUrl, { method: method, headers: plainHeaders, body: body }).then(function(r) {
+      return new DshResponse(r.body, { status: r.status, url: r.url, headers: r.headers });
     });
   }
   function __dshNodeHttpGet(url, options, callback) {
@@ -3792,14 +4447,75 @@ object PluginModule {
     globalThis.Buffer = DshBuffer;
     if (typeof globalThis.URL === 'undefined') { globalThis.URL = DshURL; }
     if (typeof globalThis.URLSearchParams === 'undefined') { globalThis.URLSearchParams = DshURLSearchParams; }
+    if (typeof globalThis.Headers === 'undefined') { globalThis.Headers = DshHeaders; }
+    if (typeof globalThis.Request === 'undefined') { globalThis.Request = DshRequest; }
+    if (typeof globalThis.Response === 'undefined') { globalThis.Response = DshResponse; }
     if (typeof globalThis.crypto === 'undefined') { globalThis.crypto = __dshCryptoModule; }
+    if (typeof globalThis.Event === 'undefined') {
+      globalThis.Event = function Event(type, opts) { this.type = String(type || ''); this.bubbles = !!(opts && opts.bubbles); };
+    }
+    if (typeof globalThis.CustomEvent === 'undefined') {
+      globalThis.CustomEvent = function CustomEvent(type, opts) { this.type = String(type || ''); this.detail = opts ? opts.detail : null; };
+    }
+    if (typeof globalThis.AbortSignal === 'undefined') {
+      function DshAbortSignal() {
+        this.aborted = false;
+        this.reason = undefined;
+        this._listeners = [];
+      }
+      DshAbortSignal.prototype.addEventListener = function(ev, fn) {
+        if (ev === 'abort' && typeof fn === 'function') this._listeners.push(fn);
+      };
+      DshAbortSignal.prototype.removeEventListener = function(ev, fn) {
+        if (ev === 'abort') this._listeners = this._listeners.filter(function(f) { return f !== fn; });
+      };
+      DshAbortSignal.prototype.throwIfAborted = function() {
+        if (this.aborted) throw (this.reason || new Error('Aborted'));
+      };
+      DshAbortSignal.prototype._trigger = function(reason) {
+        if (this.aborted) return;
+        this.aborted = true;
+        this.reason = reason !== undefined ? reason : new Error('The operation was aborted');
+        const list = this._listeners.slice(0);
+        this._listeners = [];
+        for (let i = 0; i < list.length; i++) { try { list[i]({ type: 'abort', target: this }); } catch (e) {} }
+      };
+      DshAbortSignal.abort = function(reason) {
+        const s = new DshAbortSignal();
+        s._trigger(reason);
+        return s;
+      };
+      DshAbortSignal.timeout = function(ms) {
+        const s = new DshAbortSignal();
+        const wait = Math.max(0, Number(ms) || 0);
+        setTimeout(function() {
+          const err = new Error('The operation timed out after ' + wait + 'ms');
+          err.name = 'TimeoutError';
+          s._trigger(err);
+        }, wait);
+        return s;
+      };
+      DshAbortSignal.any = function(signals) {
+        const out = new DshAbortSignal();
+        const list = Array.isArray(signals) ? signals : [];
+        for (let i = 0; i < list.length; i++) {
+          const s = list[i];
+          if (!s) continue;
+          if (s.aborted) { out._trigger(s.reason); break; }
+          if (typeof s.addEventListener === 'function') {
+            s.addEventListener('abort', function() { out._trigger(s.reason); });
+          }
+        }
+        return out;
+      };
+      globalThis.AbortSignal = DshAbortSignal;
+    }
     if (typeof globalThis.AbortController === 'undefined') {
       globalThis.AbortController = function AbortController() {
-        this.signal = { aborted: false, reason: undefined, addEventListener: __noop, removeEventListener: __noop };
+        this.signal = new globalThis.AbortSignal();
       };
       globalThis.AbortController.prototype.abort = function(reason) {
-        this.signal.aborted = true;
-        this.signal.reason = reason;
+        if (this.signal && typeof this.signal._trigger === 'function') this.signal._trigger(reason);
       };
     }
     if (typeof globalThis.structuredClone === 'undefined') {
@@ -3846,7 +4562,10 @@ object PluginModule {
       const name = String(id);
       if (name === 'node:fs' || name === 'fs') { __dsh.imports.push(name); return __dshFs; }
       if (name === 'node:fs/promises' || name === 'fs/promises') { __dsh.imports.push(name); return __dshFs.promises; }
-      if (name === 'node:path' || name === 'path') { __dsh.imports.push(name); return __dshPath; }
+      if (name === 'node:path' || name === 'path' || name === 'node:path/posix' || name === 'path/posix') { __dsh.imports.push(name); return __dshPath; }
+      if (name === 'node:zlib' || name === 'zlib') { __dsh.imports.push(name); return __dshZlibModule; }
+      if (name === 'node:stream' || name === 'stream') { __dsh.imports.push(name); return __dshStreamModule; }
+      if (name === 'node:module' || name === 'module') { __dsh.imports.push(name); return { createRequire: function() { return __localRequire; } }; }
       if (name === 'node:child_process' || name === 'child_process') { __dsh.imports.push(name); return __dshChildProcess; }
       if (name === 'node:https' || name === 'https') { __dsh.imports.push(name); return __dshNodeHttps; }
       if (name === 'node:http' || name === 'http') { __dsh.imports.push(name); return __dshNodeHttps; }
@@ -3879,7 +4598,13 @@ object PluginModule {
           name !== 'node:url' && name !== 'url' &&
           name !== 'node:util' && name !== 'util' &&
           name !== 'node:timers/promises' && name !== 'timers/promises' &&
-          name !== 'node:timers' && name !== 'timers') {
+          name !== 'node:timers' && name !== 'timers' &&
+          name !== 'node:zlib' && name !== 'zlib' &&
+          name !== 'node:stream' && name !== 'stream' &&
+          name !== 'node:module' && name !== 'module' &&
+          name !== 'node:dns' && name !== 'dns' &&
+          name !== 'node:dns/promises' && name !== 'dns/promises' &&
+          name.indexOf('@deepseek-ai/dsh-') !== 0) {
         const bundled = __dshResolveFromHost(fromPath, name);
         if (bundled && bundled.ok) {
           __dsh.imports.push(name);

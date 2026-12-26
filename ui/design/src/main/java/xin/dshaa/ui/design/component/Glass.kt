@@ -51,6 +51,18 @@ import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.delay
+import xin.dshaa.ui.design.glass.Candy
+import xin.dshaa.ui.design.glass.Feel
+import xin.dshaa.ui.design.glass.GlassPill
+import xin.dshaa.ui.design.glass.LocalHasGlassStage
+import xin.dshaa.ui.design.glass.RoundedRectangle
+import xin.dshaa.ui.design.glass.clear
+import xin.dshaa.ui.design.glass.flatWash
+import xin.dshaa.ui.design.glass.glass
+import xin.dshaa.ui.design.glass.glassBar
+import xin.dshaa.ui.design.glass.glassDim
+import xin.dshaa.ui.design.glass.pressable
+import xin.dshaa.ui.design.glass.solidGlass
 import xin.dshaa.ui.design.theme.DshTheme2
 import xin.dshaa.ui.design.theme.LocalLiquidUi
 import xin.dshaa.ui.design.theme.LiquidLevel
@@ -100,8 +112,6 @@ fun Modifier.liquidGlass(
     // （用户 2026-11-19「卡顿」）。视觉上它只差一点折射放大，性价比太低。
     lens: Boolean = false,
 ): Modifier {
-    // 原生界面壳（docs/187 §4.2）：玻璃构图整体退化成「实底色 + 一圈描边 + 原圆角」，
-    // 不画高光/色散/阴影/噪点——用户选的「原生」必须和 0.3.5 截图一致。
     if (!LocalLiquidUi.current) {
         val c = DshTheme2.colors
         val fill = tint ?: if (level == LiquidLevel.Pill) c.surfaceAlt else c.surface
@@ -114,6 +124,61 @@ fun Modifier.liquidGlass(
             .clip(shape)
             .background(fill)
             .border(0.75.dp, c.line, shape)
+    }
+    // 真正的 Artefact 液态玻璃管线（GraphicsLayer 实时录制 + RenderEffect 模糊/色彩 + AGSL SDF 透镜折射）：
+    // 仅在拥有 GlassStage 背景层且未开启降低透明度时启用真实折射；否则平滑降级到 flatWash / 实底。
+    val hasStage = LocalHasGlassStage.current
+    if (solidGlass) {
+        val fill = tint ?: solidBase ?: clear.solidPanel
+        return this.clip(shape).background(fill)
+    }
+    if (hasStage && solidBase == null) {
+        val glassBlur = when (level) {
+            LiquidLevel.Pill -> 4.dp
+            LiquidLevel.Card -> 14.dp
+            LiquidLevel.Panel -> 18.dp
+            LiquidLevel.Hero -> 10.dp
+        }
+        val lensH = when (level) {
+            LiquidLevel.Pill -> 10.dp
+            LiquidLevel.Card -> 14.dp
+            LiquidLevel.Panel -> 16.dp
+            LiquidLevel.Hero -> 18.dp
+        }
+        val lensA = when (level) {
+            LiquidLevel.Pill -> 18.dp
+            LiquidLevel.Card -> 22.dp
+            LiquidLevel.Panel -> 26.dp
+            LiquidLevel.Hero -> 28.dp
+        }
+        val washColor = tint ?: clear.glass
+        val dimColor = if (tint != null) Color.Unspecified else glassDim(heavy = level == LiquidLevel.Card || level == LiquidLevel.Panel)
+        return this
+            .glass(
+                shape = shape,
+                wash = washColor,
+                blur = glassBlur,
+                lensHeight = lensH,
+                lensAmount = lensA,
+                dim = dimColor,
+            )
+            .clip(shape)
+    }
+    if (hasStage && solidBase != null) {
+        return this
+            .glass(
+                shape = shape,
+                wash = clear.frost,
+                blur = 18.dp,
+                lensHeight = 14.dp,
+                lensAmount = 22.dp,
+                dim = glassDim(heavy = true),
+            )
+            .clip(shape)
+    }
+    if (!hasStage) {
+        val fill = tint ?: solidBase ?: clear.glass
+        return this.flatWash(shape = shape, tint = fill)
     }
     val top: Color
     val mid: Color
@@ -317,7 +382,13 @@ fun Modifier.dshTopBarSurface(): Modifier {
         this
             .statusBarsPadding()
             .padding(horizontal = 12.dp, vertical = 6.dp)
-            .liquidGlass(shape = RoundedCornerShape(LiquidRadius.xl), level = LiquidLevel.Panel)
+            .then(
+                if (LocalHasGlassStage.current) {
+                    Modifier.glassBar(shape = RoundedRectangle(24.dp), surface = clear.glass, blur = 12.dp)
+                } else {
+                    Modifier.liquidGlass(shape = RoundedRectangle(24.dp), level = LiquidLevel.Panel)
+                },
+            )
     } else {
         this
             .background(DshTheme2.colors.surface)
@@ -379,31 +450,14 @@ fun Modifier.liquidEnter(index: Int = 0, enabled: Boolean = true): Modifier {
 fun Modifier.liquidClickable(
     enabled: Boolean = true,
     onClickLabel: String? = null,
-    scale: Float = 0.976f,
+    scale: Float = 0.97f,
     onClick: () -> Unit,
-): Modifier {
-    val isDark = DshTheme2.colors.isDark
-    val interaction = remember { MutableInteractionSource() }
-    val pressed by interaction.collectIsPressedAsState()
-    val current = animateFloatAsState(
-        targetValue = if (pressed && enabled) scale else 1f,
-        animationSpec = LiquidMotion.press,
-        label = "liquid-click",
-    )
-    return this
-        .graphicsLayer {
-            val s = current.value
-            scaleX = s
-            scaleY = s
-        }
-        .clickable(
-            interactionSource = interaction,
-            indication = ripple(bounded = true, color = if (isDark) Color.White else Color.Black),
-            enabled = enabled,
-            onClickLabel = onClickLabel,
-            onClick = onClick,
-        )
-}
+): Modifier = pressable(
+    onClick = onClick,
+    pressedScale = scale,
+    enabled = enabled,
+    feel = Feel.Tap,
+)
 
 /** 玻璃容器：填充 + 光学边 + 可选点击 + 按压缩放。内容画在玻璃之上。 */
 @Composable
@@ -433,20 +487,8 @@ fun GlassSurface(
         )
         return
     }
-    val interaction = remember { MutableInteractionSource() }
-    val pressed by interaction.collectIsPressedAsState()
-    val scale = animateFloatAsState(
-        targetValue = if (pressed && enabled) 0.978f else 1f,
-        animationSpec = LiquidMotion.press,
-        label = "glass-press",
-    )
     Box(
         modifier = modifier
-            .graphicsLayer {
-                val s = scale.value
-                scaleX = s
-                scaleY = s
-            }
             .liquidGlass(
                 shape = shape,
                 level = level,
@@ -455,20 +497,12 @@ fun GlassSurface(
                 tintGradient = tintGradient,
                 elevated = elevated,
             )
-            .clickable(
-                interactionSource = interaction,
-                indication = ripple(
-                    bounded = true,
-                    color = if (tokens.isDark) Color.White else Color.Black,
-                ),
-                enabled = enabled,
-                onClick = onClick,
-            ),
+            .pressable(onClick = onClick, enabled = enabled),
         content = content,
     )
 }
 
-/** 主操作按钮：品牌色玻璃。一屏只允许一个主操作（b-end 规范）。 */
+/** 主操作按钮：Artefact 糖果液态玻璃胶囊（支持 4 通道按压形变、拖拽倾斜与触觉反馈）。 */
 @Composable
 fun GlassPrimaryButton(
     text: String,
@@ -478,48 +512,20 @@ fun GlassPrimaryButton(
     leading: (@Composable () -> Unit)? = null,
 ) {
     val c = DshTheme2.colors
-    val tokens = LocalLiquidTokens.current
-    val interaction = remember { MutableInteractionSource() }
-    val pressed by interaction.collectIsPressedAsState()
-    val scale by animateFloatAsState(
-        targetValue = if (pressed && enabled) 0.966f else 1f,
-        animationSpec = LiquidMotion.press,
-        label = "primary-press",
-    )
     val brand = if (enabled) c.brand else c.faint
-    Box(
-        modifier = modifier
-            .graphicsLayer {
-                scaleX = scale
-                scaleY = scale
-            }
-            .liquidGlass(
-                shape = RoundedCornerShape(LiquidRadius.s),
-                level = LiquidLevel.Pill,
-                tokens = tokens,
-                tint = brand,
-                tintGradient = 0.9f,
-            )
-            .clickable(
-                interactionSource = interaction,
-                indication = ripple(bounded = true, color = Color.White),
-                enabled = enabled,
-                onClick = onClick,
-            ),
-        contentAlignment = Alignment.Center,
+    GlassPill(
+        onClick = { if (enabled) onClick() },
+        modifier = modifier,
+        tint = brand,
+        height = 46.dp,
+        horizontalPadding = 18.dp,
     ) {
-        Row(
-            modifier = Modifier.padding(horizontal = 18.dp, vertical = 11.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
-        ) {
-            leading?.invoke()
-            Text(
-                text = text,
-                style = MaterialTheme.typography.titleMedium,
-                color = Color.White,
-            )
-        }
+        leading?.invoke()
+        Text(
+            text = text,
+            style = MaterialTheme.typography.titleMedium,
+            color = Color.White,
+        )
     }
 }
 

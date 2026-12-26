@@ -54,6 +54,9 @@ import kotlinx.serialization.json.doubleOrNull
 import kotlinx.serialization.json.intOrNull
 import kotlinx.serialization.json.jsonPrimitive
 import kotlinx.serialization.json.put
+import xin.dshaa.ui.design.glass.GlassToggle
+import xin.dshaa.ui.design.glass.RoundedRectangle
+import xin.dshaa.ui.design.glass.pressable
 import xin.dshaa.ui.design.theme.DshColors
 import xin.dshaa.ui.design.theme.DshTheme2
 import xin.dshaa.ui.shellapi.SlotRegistry
@@ -61,13 +64,32 @@ import xin.dshaa.ui.shellapi.SlotRegistry
 /** 当前插槽注册表（App 在 NativeShellHost 上提供；null = 没有插件插槽，零开销）。 */
 val LocalSlotRegistry = compositionLocalOf<SlotRegistry?> { null }
 
+/** 应用内原生 DSH 客户端插件槽位渲染器（`dsh.client` / `exports["./client"]`，无需悬浮窗权限）。 */
+val LocalClientPluginSlot = compositionLocalOf<(@Composable (slotFilter: String) -> Unit)?> { null }
+
 /** 当前会话有没有消息（`when.session` 过滤用；聊天页由 ChatScreen 提供，其它页默认 false）。 */
 val LocalSlotHasMessages = compositionLocalOf { false }
+
+private fun mapNativeSlotToClientSlots(slot: String): String? = when (slot) {
+    "drawer.items" -> "sidebar.panellist,sidebar.footer.action,drawer.items"
+    "chat.composer.dock" -> "conversation.composer.dock,conversation.input.right,chat.composer.dock"
+    "chat.header.utilities" -> "conversation.session.header.utilities"
+    "settings.rows" -> "settings.section,settings.plugin.item,settings.plugins.tab,settings.rows"
+    "shell.overlay" -> "shell.overlay"
+    else -> if (slot.startsWith("conversation.") || slot.startsWith("sidebar.") ||
+        slot.startsWith("settings.") || slot.startsWith("plugins.")
+    ) {
+        slot
+    } else {
+        null
+    }
+}
 
 /**
  * M87-C/D：在宿主原生界面里渲染某个槽位的全部插件条目。
  *
  * - 没有注册表/没有条目时**不占位**（不改变现有布局与性能）；
+ * - 同时支持原生 JSON-UI 槽位与 DeepSeek Harness `dsh.client` 客户端槽位应用内嵌渲染；
  * - 每个条目单独 `key`，单个树的解析失败只显示一行占位，不牵连其它插件；
  * - 数据只读：`state.*` 来自插件动作返回值，`view.*` 来自插件投影；点击只回插件 JS。
  */
@@ -80,11 +102,18 @@ fun SlotDock(
     /** 铺满可用宽度（输入条/设置/菜单默认）；false = 按内容宽度，交给父布局对齐。 */
     fillWidth: Boolean = true,
 ) {
-    val registry = LocalSlotRegistry.current ?: return
-    val entries = rememberSlotEntries(registry, slot, LocalSlotHasMessages.current)
-    if (entries.isEmpty()) return
+    val registry = LocalSlotRegistry.current
+    val entries = if (registry != null) rememberSlotEntries(registry, slot, LocalSlotHasMessages.current) else emptyList()
+    val clientSlotRenderer = LocalClientPluginSlot.current
+    val mappedClientSlots = mapNativeSlotToClientSlots(slot)
+    if (entries.isEmpty() && (clientSlotRenderer == null || mappedClientSlots == null)) return
     val widthModifier = if (fillWidth) modifier.fillMaxWidth() else modifier
-    SlotEntriesColumn(registry, entries, widthModifier.padding(horizontal = horizontalPadding.dp, vertical = verticalPadding.dp))
+    if (entries.isNotEmpty() && registry != null) {
+        SlotEntriesColumn(registry, entries, widthModifier.padding(horizontal = horizontalPadding.dp, vertical = verticalPadding.dp))
+    }
+    if (clientSlotRenderer != null && mappedClientSlots != null) {
+        clientSlotRenderer(mappedClientSlots)
+    }
 }
 
 /**
@@ -102,22 +131,36 @@ fun SlotOverlay(
     verticalPadding: Int = 24,
     bottomInset: Int = 0,
 ) {
-    val registry = LocalSlotRegistry.current ?: return
-    val entries = rememberSlotEntries(registry, slot, LocalSlotHasMessages.current)
-    if (entries.isEmpty()) return
-    Box(Modifier.fillMaxSize()) {
-        entries.forEach { entry ->
-            key(entry.key) {
-                Box(
-                    Modifier
-                        .fillMaxSize()
-                        .padding(horizontal = horizontalPadding.dp, vertical = verticalPadding.dp)
-                        .padding(bottom = bottomInset.dp),
-                    contentAlignment = Alignment.BottomEnd,
-                ) {
-                    SlotEntry(registry, entry)
+    val registry = LocalSlotRegistry.current
+    val entries = if (registry != null) rememberSlotEntries(registry, slot, LocalSlotHasMessages.current) else emptyList()
+    val clientSlotRenderer = LocalClientPluginSlot.current
+    if (entries.isEmpty() && clientSlotRenderer == null) return
+    if (entries.isNotEmpty() && registry != null) {
+        Box(Modifier.fillMaxSize()) {
+            entries.forEach { entry ->
+                key(entry.key) {
+                    Box(
+                        Modifier
+                            .fillMaxSize()
+                            .padding(horizontal = horizontalPadding.dp, vertical = verticalPadding.dp)
+                            .padding(bottom = bottomInset.dp),
+                        contentAlignment = Alignment.BottomEnd,
+                    ) {
+                        SlotEntry(registry, entry)
+                    }
                 }
             }
+        }
+    }
+    if (clientSlotRenderer != null && slot == "shell.overlay") {
+        Box(
+            Modifier
+                .fillMaxSize()
+                .padding(horizontal = horizontalPadding.dp, vertical = verticalPadding.dp)
+                .padding(bottom = bottomInset.dp),
+            contentAlignment = Alignment.BottomEnd,
+        ) {
+            clientSlotRenderer(slot)
         }
     }
 }
@@ -197,7 +240,7 @@ private fun SlotNode(registry: SlotRegistry, entry: SlotRegistry.Entry, node: Js
         )
         "button" -> Surface(
             modifier = mod,
-            shape = RoundedCornerShape((node.number("corner") ?: 10.0).dp),
+            shape = RoundedRectangle((node.number("corner") ?: 12.0).dp),
             color = node.color(c, "color") ?: c.brandSoft,
             border = androidx.compose.foundation.BorderStroke(1.dp, c.line2),
         ) {
@@ -207,11 +250,15 @@ private fun SlotNode(registry: SlotRegistry, entry: SlotRegistry.Entry, node: Js
                 fontSize = (node.number("size") ?: 13.0).sp,
                 fontWeight = FontWeight.Medium,
                 modifier = Modifier
-                    .clickable(enabled = node.boolean("disabled") != true) {
-                        node.string("onTap")?.let { action ->
-                            registry.fresh(entry)?.let { registry.dispatch(it, action, node.payloadJson()) }
-                        }
-                    }
+                    .pressable(
+                        onClick = {
+                            node.string("onTap")?.let { action ->
+                                registry.fresh(entry)?.let { registry.dispatch(it, action, node.payloadJson()) }
+                            }
+                        },
+                        enabled = node.boolean("disabled") != true,
+                        pressedScale = 0.94f,
+                    )
                     .padding(horizontal = 12.dp, vertical = 6.dp),
             )
         }
@@ -219,9 +266,9 @@ private fun SlotNode(registry: SlotRegistry, entry: SlotRegistry.Entry, node: Js
             val checked = node.boolean("checked")
                 ?: node.bind(registry, entry)?.toBooleanStrictOrNull()
                 ?: false
-            Switch(
+            GlassToggle(
                 checked = checked,
-                onCheckedChange = { next ->
+                onChange = { next ->
                     node.string("onChange")?.let { action ->
                         val payload = buildJsonObject {
                             node.payloadObject()?.forEach { (key, value) -> put(key, value) }
@@ -232,6 +279,7 @@ private fun SlotNode(registry: SlotRegistry, entry: SlotRegistry.Entry, node: Js
                 },
                 modifier = mod,
                 enabled = node.boolean("disabled") != true,
+                accent = c.brand,
             )
         }
         "progress" -> LinearProgressIndicator(

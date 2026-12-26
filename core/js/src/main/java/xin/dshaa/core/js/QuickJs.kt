@@ -59,6 +59,7 @@ class QuickJs(private val host: JsHost) : Closeable {
         val lock = handleLock.readLock()
         lock.lock()
         return try {
+            if (closed) return JsOutcome(JsStatus.ERROR, error = "QuickJS runtime is already closed")
             val current = handle
             check(current != 0L) { "QuickJS runtime is not available on this device" }
             val bytes = NativeQuickJs.run(current, code.toByteArray(Charsets.UTF_8), filename.toByteArray(Charsets.UTF_8))
@@ -126,9 +127,24 @@ class QuickJs(private val host: JsHost) : Closeable {
  */
 class QuickJsSession(private val host: JsHost) : Closeable {
 
+    /** 执行器线程（close 从 JS 回调里被调用时不能再往自己身上排队等，会自锁 3s）。 */
+    @Volatile
+    private var executorThread: Thread? = null
+
     private val executor = java.util.concurrent.Executors.newSingleThreadExecutor { runnable ->
-        Thread(runnable, "dsh-quickjs-resident").apply { isDaemon = true }
+        Thread(runnable, "dsh-quickjs-resident").apply {
+            isDaemon = true
+            executorThread = this
+        }
     }
+
+    /**
+     * 超时 + interrupt 之后仍没退出的脚本（卡在原生调用里）：执行器线程已被永久占住，
+     * 后续投递只会无限排队。标记后直接快速失败，交给宿主重建运行时。
+     */
+    @Volatile
+    var poisoned: Boolean = false
+        private set
     private val bridge = JsNativeBridge(host)
     private val handleLock = java.util.concurrent.locks.ReentrantReadWriteLock()
 
@@ -180,6 +196,7 @@ class QuickJsSession(private val host: JsHost) : Closeable {
 
     private fun run(label: String, timeoutMs: Long, call: (Long) -> ByteArray?): JsOutcome {
         if (closed) return JsOutcome(JsStatus.ERROR, error = "常驻 JS 运行时已关闭")
+        if (poisoned) return JsOutcome(JsStatus.ERROR, error = "常驻 JS 运行时已卡死（上一次调用超时后没有退出），需要重启插件")
         val future = executor.submit(java.util.concurrent.Callable {
             if (closed) return@Callable JsOutcome(JsStatus.ERROR, error = "常驻 JS 运行时已关闭")
             val lock = handleLock.readLock()
@@ -203,7 +220,12 @@ class QuickJsSession(private val host: JsHost) : Closeable {
         } catch (timeout: java.util.concurrent.TimeoutException) {
             interrupt()
             // 给中断一个收尾窗口：脚本会在 20ms 轮询里看到标记并退回 interrupted。
-            runCatching { future.get(2, java.util.concurrent.TimeUnit.SECONDS) }
+            val settled = runCatching { future.get(2, java.util.concurrent.TimeUnit.SECONDS); true }.getOrElse { future.isDone }
+            if (!settled) {
+                poisoned = true
+                future.cancel(true)
+                Log.w("dsh-quickjs", "$label did not settle after interrupt; resident runtime poisoned")
+            }
             JsOutcome(JsStatus.INTERRUPTED, error = "$label 超时（>${timeoutMs}ms）")
         } catch (t: Throwable) {
             val cause = t.cause ?: t
@@ -216,21 +238,33 @@ class QuickJsSession(private val host: JsHost) : Closeable {
         closed = true
         // 先中断正在执行的脚本，避免 destroy 任务在 2s 内排不上队而泄漏整块原生 JSRuntime。
         interrupt()
-        runCatching {
-            executor.submit {
-                val lock = handleLock.writeLock()
-                lock.lock()
-                try {
-                    val current = handle
-                    handle = 0
-                    if (current != 0L) runCatching { NativeQuickJs.shutdown(current) }
-                    if (current != 0L) runCatching { NativeQuickJs.destroy(current) }
-                } finally {
-                    lock.unlock()
-                }
-            }.get(3, java.util.concurrent.TimeUnit.SECONDS)
+        if (Thread.currentThread() === executorThread) {
+            // 从 JS 回调里关闭自己：此刻读锁被本线程持有，不能升级成写锁也不能排队等自己。
+            // 交给执行器在当前任务结束后的下一个槽位销毁。
+            executor.execute { destroyHandle() }
+            executor.shutdown()
+            return
         }
+        if (poisoned) {
+            // 执行器被卡死的原生调用占住：排队销毁永远轮不到，直接放弃（泄漏一个 runtime 好过卡 3s 主线程）。
+            executor.shutdownNow()
+            return
+        }
+        runCatching { executor.submit { destroyHandle() }.get(3, java.util.concurrent.TimeUnit.SECONDS) }
         executor.shutdownNow()
+    }
+
+    private fun destroyHandle() {
+        val lock = handleLock.writeLock()
+        lock.lock()
+        try {
+            val current = handle
+            handle = 0
+            if (current != 0L) runCatching { NativeQuickJs.shutdown(current) }
+            if (current != 0L) runCatching { NativeQuickJs.destroy(current) }
+        } finally {
+            lock.unlock()
+        }
     }
 }
 

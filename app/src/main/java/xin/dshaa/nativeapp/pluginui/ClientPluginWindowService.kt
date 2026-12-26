@@ -481,8 +481,12 @@ class ClientPluginWindowService : Service() {
                 request: WebResourceRequest?,
             ): Boolean {
                 val url = request?.url ?: return true
-                // 严禁客户端插件 WebView 导航离开虚拟本地源（防止外站拿到 window.DSHNative 桥）。
-                return url.scheme != "https" || url.host != HOST
+                // 严禁客户端插件 WebView 导航离开虚拟本地源（外链交系统浏览器打开）。
+                if (url.scheme == "https" && url.host == HOST) return false
+                if (url.scheme == "https" || url.scheme == "http") {
+                    openExternalUrl(this@ClientPluginWindowService, url.toString())
+                }
+                return true
             }
 
             override fun shouldInterceptRequest(
@@ -495,7 +499,16 @@ class ClientPluginWindowService : Service() {
                 return when {
                     path.startsWith("/host/") -> serveAsset(path.removePrefix("/host/"))
                     path.startsWith("/plugin/") -> servePluginFile(path.removePrefix("/plugin/"))
-                    else -> notFound()
+                    else -> {
+                        val query = url.encodedQuery?.takeIf { it.isNotEmpty() }?.let { "?$it" }.orEmpty()
+                        val res = PluginWebServerRouter.dispatchSync(
+                            preferredPluginId = pluginId,
+                            method = request.method ?: "GET",
+                            url = path + query,
+                            headers = request.requestHeaders.orEmpty(),
+                        )
+                        if (res.handled) res.toWebResourceResponse("https://$HOST") else notFound()
+                    }
                 }
             }
         }
@@ -1080,6 +1093,39 @@ class ClientPluginWindowService : Service() {
         /** 设备能力（走桥）：sdk/机型/ABI/屏幕尺寸 + 本容器能力表。 */
         @JavascriptInterface
         fun device(): String = deviceJson()
+
+        /** 打开外链（系统浏览器）。 */
+        @JavascriptInterface
+        fun openExternalUrl(url: String?) {
+            if (!url.isNullOrBlank()) openExternalUrl(this@ClientPluginWindowService, url)
+        }
+
+        /** 异步桥接客户端 `fetch('/...')` 到常驻插件 `ctx.webServer`。 */
+        @JavascriptInterface
+        fun httpRequest(reqId: String?, method: String?, url: String?, headersJson: String?, bodyBase64: String?) {
+            val id = reqId.orEmpty()
+            if (id.isEmpty()) return
+            val hdrs = LinkedHashMap<String, String>()
+            runCatching {
+                val obj = JSONObject(headersJson.orEmpty().ifBlank { "{}" })
+                val keys = obj.keys()
+                while (keys.hasNext()) {
+                    val k = keys.next()
+                    hdrs[k] = obj.optString(k)
+                }
+            }
+            PluginWebServerRouter.dispatchAsync(
+                preferredPluginId = pluginId,
+                method = method.orEmpty().ifBlank { "GET" },
+                url = url.orEmpty().ifBlank { "/" },
+                headers = hdrs,
+                bodyBase64 = bodyBase64.orEmpty(),
+            ) { result ->
+                val payload = result.toBridgeJson()
+                val js = "window.__dshHttpResult && window.__dshHttpResult(${JSONObject.quote(id)}, ${JSONObject.quote(payload)});"
+                main.post { webView?.evaluateJavascript(js, null) }
+            }
+        }
     }
 
     /** 单指全部交给 WebView（页面里再合成鼠标事件）；双指 native 拖窗，轻点收起。 */

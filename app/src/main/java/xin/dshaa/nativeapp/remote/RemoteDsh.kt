@@ -365,7 +365,12 @@ class RemoteDshController(private val app: Application) : ShellRemote {
     private val gate = RemoteGenerationGate()
     private val messages = LinkedHashMap<String, RemoteChatMessage>()
     private var liveKey: String? = null
-    private val cachedChats = mutableMapOf<Pair<String, String>, RemoteChatState>()
+    private var lastPublishAt = 0L
+    private var pendingPublishJob: Job? = null
+    private val cachedChats = object : LinkedHashMap<Pair<String, String>, RemoteChatState>(16, 0.75f, true) {
+        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<Pair<String, String>, RemoteChatState>?): Boolean =
+            size > 16
+    }
     private val lastSession = mutableMapOf<String, String>()
     private val promptDrafts = RemotePromptDrafts()
 
@@ -454,6 +459,7 @@ class RemoteDshController(private val app: Application) : ShellRemote {
     private fun stopFollow() {
         gate.nextFollow()
         reconnectJob?.cancel(); reconnectJob = null
+        pendingPublishJob?.cancel(); pendingPublishJob = null
         follow?.close(); follow = null; followConnected = false
         lease(false)
     }
@@ -844,7 +850,7 @@ class RemoteDshController(private val app: Application) : ShellRemote {
                     "reasoning-delta" -> messages[key] = current.copy(thinking = current.thinking + chunk.optString("text"))
                     "finish", "block-end" -> Unit
                 }
-                publish()
+                publishThrottled()
             }
 
             "end" -> {
@@ -856,7 +862,25 @@ class RemoteDshController(private val app: Application) : ShellRemote {
     }
 
     private fun publish() {
+        pendingPublishJob?.cancel()
+        pendingPublishJob = null
+        lastPublishAt = System.currentTimeMillis()
         chat = chat?.copy(messages = messages.values.toList())
+    }
+
+    /** 流式增量按 33ms 节流刷新，避免逐 token 复制整张消息列表。 */
+    private fun publishThrottled() {
+        val now = System.currentTimeMillis()
+        val elapsed = now - lastPublishAt
+        if (elapsed >= 33L) {
+            publish()
+            return
+        }
+        if (pendingPublishJob?.isActive == true) return
+        pendingPublishJob = scope.launch {
+            delay(33L - elapsed)
+            publish()
+        }
     }
 
     private fun updateMessageByToolCall(callId: String, transform: (RemoteChatMessage) -> RemoteChatMessage) {

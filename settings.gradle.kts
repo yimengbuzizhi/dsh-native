@@ -42,6 +42,7 @@ include(":support")
 include(":ui:shell-api")
 include(":ui:native-shell")
 
-// 第三方（LGPL-3.0，源码复制，见 NOTICE.md）
+// 第三方（LGPL-3.0 / Apache-2.0，源码复制，见 NOTICE.md）
 include(":thirdparty:shower")
 include(":thirdparty:terminal")
+include(":thirdparty:backdrop")
